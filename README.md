@@ -58,14 +58,12 @@ If `Extension context invalidated` appears during a reload, close **all** Spectr
 
 ## 📖 How to Use
 
-1. Log into **[SPeCTRUM UM](https://spectrum.um.edu.my)**.
-   * **First time:** click the round UM Spec logo in the bottom-right corner. The UM Spec side panel opens at **Set up and sync**; one click there picks this semester's courses and a Drive folder (for example `2026-2027 Semester 1`), signs in to Google for Drive and Calendar on one screen, and runs the first sync. Change courses or the folder later from **Open courses** or Settings.
-2. Open **Open courses** from the UM Spec side panel's **Sync** tab, or right-click the round sync button in the bottom-right corner. A normal click on that button syncs straight away: it refreshes the planner (announcements, deadlines, materials) and runs your saved Drive and Calendar sync.
-3. The engine will:
-   * Display your detected **Bachelor's Major** and **Academic Year**.
-   * Display all your enrolled subjects.
-4. Click **"⚡ Start 1-Click Export (ZIP)"**.
-5. Once complete, your browser will automatically save your packaged `SPeCTRUM_Smart_Export_<Date>.zip` containing all your structured course materials and your `SEMESTER_AUDIT_REPORT.md`!
+1. Sign in to **[SPeCTRUM UM](https://spectrum.um.edu.my)**.
+2. **First time:** click the round UM Spec logo in the bottom-right corner. The UM Spec side panel opens at **Set up and sync**. One click there picks this semester's courses and a Drive folder (for example `2026-2027 Semester 1`), signs in to Google for Drive and Calendar on one screen, and runs the first sync. Change courses or the folder later from **Open courses** or Settings.
+3. **After that:** click the logo to sync again. It refreshes the planner (announcements, deadlines, materials) and runs your saved Drive and Calendar sync. Right-click the logo, or choose **Open courses** in the side panel's **Sync** tab, to change which courses are synced.
+4. **ZIP instead of Drive:** in the same course dialog, choose **Save to → ZIP file**, tick your courses and click **Download ZIP**. Your browser saves `SPeCTRUM_Smart_Export_<Date>.zip` with the course materials and a `SEMESTER_AUDIT_REPORT.md`.
+5. **Dates:** open **Dates** in the course dialog. Official Spectrum deadlines and clear test or exam dates from announcements go to your **UM Spec** Google Calendar; other announcement dates wait in **Review** for you to save or ignore.
+6. **Keep it fresh:** UM Spec checks for new files and dates whenever you open SPeCTRUM in this browser, and Drive updates carry on in the background after you leave the page.
 
 ---
 
