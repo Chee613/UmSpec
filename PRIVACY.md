@@ -66,10 +66,23 @@ ZIP/Drive destination, courses, automatic updates, Calendar and announcement sca
 
 Revoke access through Google Account settings. Removing the extension clears local extension storage. ZIPs, Drive files and calendars remain under your control and can be deleted in their applications.
 
+## Google user data
+
+UM Spec asks Google only for what its features need:
+
+- **Your Google account email** (`openid`, `email`): shows which account is connected.
+- **Google Drive, files UM Spec creates** (`drive.file`): creates and updates the course folders, files and Links Docs it makes. It cannot open your other Drive files.
+- **Calendars UM Spec creates** (`calendar.app.created`): creates and updates the one "UM Spec" calendar and its events.
+- **Your calendar list** (`calendar.calendarlist.readonly`): reads calendar names and IDs to find the UM Spec calendar again. It cannot read events in your other calendars.
+
+Google data is used only to provide these features on your behalf. It is not sold, not used for advertising, and not transferred to anyone else; no person reads it. UM Spec's use and transfer to any other app of information received from Google APIs will adhere to the [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy), including the Limited Use requirements.
+
 ## Permissions and providers
 
 Spectrum host access reads course content. Storage saves progress/preferences. Identity connects Google. Google API host access is optional and requested during connection. Existing active-tab/scripting access opens the exporter. Alarms schedule planner reminders, the badge count and resuming a background Drive update; Side panel shows the planner beside a page; Offscreen lets the background Drive update read your Spectrum courses after the tab is closed; Notifications is optional and only used for reminders.
 
 No analytics or advertising is added. Google and the configured AI provider/proxy process requests under their respective service and operational policies. UM Spec does not sell student data. Executable extension code is bundled; no remotely hosted JavaScript is loaded.
 
-Source code and questions: [UM Spec repository](https://github.com/Chee613/UmSpec).
+## Contact
+
+Questions or requests about this policy: open an issue at [github.com/Chee613/UmSpec/issues](https://github.com/Chee613/UmSpec/issues). Source code: [UM Spec repository](https://github.com/Chee613/UmSpec).
