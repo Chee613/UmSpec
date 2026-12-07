@@ -300,7 +300,7 @@ test('stopping a date scan never commits a partial post-cancellation inventory',
   assert.equal(messages.some(m => m.type === 'SAVE_DATE_SCAN' || m.type === 'BEGIN_CALENDAR_SYNC'), false);
 });
 
-test('stopping dates during a pending Drive handoff resolves without cancelling the file writer', async t => {
+test('dates go to Calendar while Drive is still syncing, without pausing the file writer', async t => {
   const previous = { chrome: global.chrome, exporter: global.UmSpecExporter, fetch: global.fetch, parser: global.DOMParser };
   t.after(() => { global.chrome = previous.chrome; global.UmSpecExporter = previous.exporter; global.fetch = previous.fetch; global.DOMParser = previous.parser; });
   const messages = [];
@@ -336,17 +336,50 @@ test('stopping dates during a pending Drive handoff resolves without cancelling 
     await driveEntered;
     dateJob = sync.analyseDates({ force: true });
     await scanSaved;
-    await new Promise(setImmediate);
-    sync.stopDateAnalysis();
-    const stopped = await Promise.race([dateJob.then(() => true), new Promise(resolve => setImmediate(() => resolve(false)))]);
-    assert.equal(stopped, true, 'date cancellation must not wait for the unfinished Drive request');
+    const finished = await Promise.race([dateJob.then(() => true), new Promise(resolve => setTimeout(() => resolve(false), 500))]);
+    assert.equal(finished, true, 'dates must not wait for the unfinished Drive request');
     assert.equal(driveFinished, false, 'the file writer must remain independently active');
-    assert.equal(messages.some(message => message.type === 'PAUSE_SYNC' || message.type === 'BEGIN_CALENDAR_SYNC'), false,
-      'stopping before Calendar owns the writer must not pause Drive or start Calendar');
+    assert.ok(messages.some(message => message.type === 'BEGIN_CALENDAR_SYNC' && message.useDateScan), 'dates went to Calendar while Drive was syncing');
+    assert.equal(messages.some(message => message.type === 'PAUSE_SYNC'), false, 'Drive must not be paused');
   } finally {
     releaseDrive();
     await fileJob;
     await dateJob;
+  }
+});
+
+test('a sync starts Calendar while a long Drive job is still running', async t => {
+  const previous = { chrome: global.chrome, exporter: global.UmSpecExporter, fetch: global.fetch, parser: global.DOMParser };
+  t.after(() => { global.chrome = previous.chrome; global.UmSpecExporter = previous.exporter; global.fetch = previous.fetch; global.DOMParser = previous.parser; });
+  const messages = [];
+  let releaseDrive, calendarBegun;
+  const driveRelease = new Promise(resolve => { releaseDrive = resolve; });
+  const calendarStarted = new Promise(resolve => { calendarBegun = resolve; });
+  let state = { configured: true, bindingHash: 'same-student', tabId: 1, account: { features: ['drive', 'calendar'] },
+    settings: { mode: 'drive', autoSync: true, calendarEnabled: true, announcementScanning: false, courseIds: ['123'], archiveId: 'Semester' },
+    syncTimes: {}, events: [], candidates: [],
+    job: { id: 'drive-job', tabId: 1, status: 'running', done: false, cursor: 92, total: 437 } };
+  global.UmSpecExporter = { getContext: () => ({ userId: '42', origin: 'https://spectrum.um.edu.my' }),
+    selectedCourses: () => [{ id: 123 }], getSesskey: () => 'fixture' };
+  global.DOMParser = class { parseFromString() { return { querySelector: () => null, querySelectorAll: () => [] }; } };
+  global.fetch = async url => ({ ok: true, url, text: async () => '<html></html>', json: async () => [{ data: { weeks: [] } }] });
+  global.chrome = { runtime: { sendMessage: async message => {
+    messages.push(message.type);
+    if (message.type === 'DRIVE_STEP') {
+      await driveRelease;
+      state = { ...state, job: { ...state.job, done: true, status: 'complete', summary: { failed: 0, conflicts: 0 } } };
+    }
+    if (message.type === 'BEGIN_CALENDAR_SYNC') calendarBegun();
+    return { ok: true, data: structuredClone(state) };
+  } } };
+  const syncing = sync.syncNow({ automatic: true });
+  try {
+    const started = await Promise.race([calendarStarted.then(() => true), new Promise(resolve => setTimeout(() => resolve(false), 1000))]);
+    assert.equal(started, true, 'Calendar must not wait for the Drive job');
+    assert.ok(messages.includes('DRIVE_STEP'), 'Drive is syncing at the same time');
+  } finally {
+    releaseDrive();
+    await syncing;
   }
 });
 

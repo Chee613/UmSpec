@@ -115,6 +115,23 @@ test('sections folded into links or shown one per page are read from their own p
   assert.equal(docs.length, 2);
 });
 
+test('section pages load four at a time and are read in link order', async () => {
+  const scan = require('../shared/course-scan.js');
+  const ORIGIN = 'https://spectrum.um.edu.my';
+  const urls = [1, 2, 3, 4, 5, 6].map(n => ORIGIN + '/course/section.php?id=' + (30 + n));
+  const course = sectionPage([], urls);
+  let open = 0, most = 0;
+  const pages = new Map(urls.map(url => [url, sectionPage([], [])]));
+  const docs = await scan.sectionDocs(course, 5, async url => {
+    open++; most = Math.max(most, open);
+    await new Promise(resolve => setTimeout(resolve, url.endsWith('31') ? 20 : 1));
+    open--;
+    return pages.get(url);
+  });
+  assert.equal(most, 4);
+  assert.deepEqual(docs, urls.map(url => pages.get(url)));
+});
+
 test('an unreadable section is skipped, but a signed-out session stops the section read', async () => {
   const scan = require('../shared/course-scan.js');
   const ORIGIN = 'https://spectrum.um.edu.my';

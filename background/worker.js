@@ -553,6 +553,8 @@ if (typeof importScripts === 'function') {
           job.done = true;
           job.status = 'complete';
           if (job.complete && !job.results.some(r => ['review', 'restore'].includes(r.action))) binding.syncTimes.calendar.lastSuccessfulSyncAt = Date.now();
+          // A first sync creates the calendar after announcements were read, so clear test dates waiting in Review go in now.
+          await autoAddExams(state, binding, tabId);
         }
       } catch (e) { job.status = 'paused'; job.error = { code: e.code || 'CALENDAR_FAILED', message: String(e.message).slice(0, 180) }; }
       finally { await save(state); }
@@ -809,7 +811,37 @@ if (typeof importScripts === 'function') {
     else await chrome.alarms?.clear(BG_ALARM);
   }
 
+  // Each course's last file list, per Spectrum account, so the course list shows counts at once on the next visit.
+  // The page refreshes them in the background, and an export always reads the courses again.
+  const COURSE_CACHE_KEY = 'umspecCourseScan', COURSE_CACHE_DAYS = 120;
+  let courseCacheQueue = Promise.resolve();
+  function courseCache(message, sender) {
+    const run = courseCacheQueue.then(async () => {
+      if (senderKind(sender) !== 'content') throw error('FORBIDDEN', 'Only Spectrum pages keep course scans.');
+      const userId = String(message.userId || '');
+      if (!/^[1-9]\d*$/.test(userId)) throw error('INVALID_MESSAGE', 'A Spectrum user is required.');
+      const all = (await chrome.storage.local.get(COURSE_CACHE_KEY))[COURSE_CACHE_KEY] || {};
+      if (message.type === 'COURSE_CACHE_GET') return all[userId]?.courses || {};
+      // Each save is later than every earlier one, so the latest account wins even within one millisecond.
+      const now = Math.max(Date.now(), ...Object.values(all).map(entry => (Number(entry?.at) || 0) + 1)), courses = { ...(all[userId]?.courses || {}) };
+      for (const [id, entry] of Object.entries(message.courses || {})) {
+        if (/^[1-9]\d*$/.test(id) && Array.isArray(entry?.items)) courses[id] = { at: now, items: JSON.parse(JSON.stringify(entry.items.slice(0, 3000))) };
+      }
+      for (const [id, entry] of Object.entries(courses)) if (!(now - entry.at < COURSE_CACHE_DAYS * 864e5)) delete courses[id];
+      // Only the three accounts used most recently on this Chrome keep their lists.
+      const others = Object.entries(all).filter(([id]) => id !== userId).sort((a, b) => b[1].at - a[1].at).slice(0, 2);
+      await chrome.storage.local.set({ [COURSE_CACHE_KEY]: Object.fromEntries([[userId, { at: now, courses }], ...others]) });
+      return { saved: Object.keys(message.courses || {}).length };
+    });
+    courseCacheQueue = run.catch(() => {});
+    return run;
+  }
+
   function handleMessage(message, sender) {
+    if (message?.type === 'COURSE_CACHE_GET' || message?.type === 'COURSE_CACHE_PUT') {
+      return courseCache(message, sender).then(data => ({ ok: true, data }),
+        e => ({ ok: false, error: { code: e.code || 'REQUEST_FAILED', message: String(e.message).slice(0, 240) } }));
+    }
     // Planner commands keep their own storage key, so they never wait behind a long Drive or Calendar step.
     if (typeof message?.type === 'string' && message.type.startsWith('PLANNER_')) {
       const planner = dep('UmSpecPlannerWorker', './planner.js');

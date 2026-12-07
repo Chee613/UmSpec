@@ -56,6 +56,8 @@ File previews and course packs are downloaded from Spectrum directly into the pl
 
 Trusted extension storage holds Spectrum user IDs, verified Google account ID/email, selected courses, preferences, managed resource IDs, revisions/checksums, resumable job metadata, pending review excerpts and recent changes. Google tokens remain in the Chrome identity cache and worker memory. The extension does not persist your Spectrum cookie or Google password.
 
+Each course's last file list (activity names and Spectrum links, no file contents) is kept per Spectrum account so the course list shows file counts at once. When a course has no saved list, or its list is over six hours old, the lists are read shortly after a Spectrum page loads; lists from the three most recently used accounts are kept, and a course not seen for 120 days is dropped. Exports always read their courses again.
+
 Pending detailed reviews are limited to 500 per account binding. Recent changes retain at most 100 records for 30 days. Compact accepted source/event mappings remain while the archive is used to prevent duplicate imports. Upload session addresses are private job metadata. Some existing UI/AI preferences remain in Spectrum-origin local storage.
 
 ## Your controls

@@ -393,7 +393,7 @@
     return { posts, complete: !failures.some(item => item.courseId), cursor: null, failures };
   }
   let status = null, contextReady = false, localZip = false, running = null, runningAutomatic = false, controller = null, notice = '';
-  let dateRunning = null, dateController = null, dateRunner = null, datesVisible = false, dateCalendarActive = false;
+  let dateRunning = null, dateController = null, dateRunner = null, datesVisible = false, dateCalendarActive = false, calendarTurn = null;
   let contextInvalidated = false, mutationObserver = null;
   const refreshMessage = 'UM Spec was updated. Refresh this Spectrum tab to continue.';
   const dateAnalysis = { active: false, stage: '', detail: '', progress: 0, error: '' };
@@ -481,13 +481,14 @@
       signal.throwIfAborted();
       if (status.bindingHash !== bindingHash) throw fail('ACCOUNT_CHANGED', 'Spectrum account changed. Dates were not sent to Calendar.');
       if (linked('calendar') && status.settings.calendarEnabled) {
-        // ponytail: reuse the serial Calendar writer after file sync; local discovery never waits for an export.
-        if (running) {
-          update('Dates ready · files still syncing…', 'Official dates will sync to Calendar after the file writer finishes.', 96);
+        // ponytail: one Calendar pass at a time. A sync's own Calendar pass finishes first; its Drive files never hold dates back.
+        if (calendarTurn) {
+          const turn = calendarTurn;
+          update('Dates ready · Calendar busy…', 'Official dates go to Calendar when the current Calendar pass finishes.', 96);
           await new Promise((resolve, reject) => {
             const stopped = () => reject(signal.reason);
             signal.addEventListener('abort', stopped, { once: true });
-            running.catch(() => {}).then(resolve).finally(() => signal.removeEventListener('abort', stopped));
+            turn.catch(() => {}).then(resolve).finally(() => signal.removeEventListener('abort', stopped));
             if (signal.aborted) stopped();
           });
         }
@@ -676,9 +677,9 @@
     // An unfinished sync a tab started earlier still resumes here, where its checkpoint belongs.
     const tabJob = status.job && !status.job.done && !status.job.background && status.job.status === 'running';
     const drive = automatic && !tabJob ? () => command({ type: 'BACKGROUND_DRIVE_SYNC' }) : () => runDrive(automatic, signal);
-    for (const [feature, run] of [['drive', drive], ['calendar', () => runCalendar(automatic, signal)], ['announcements', () => runAnnouncements(signal)]]) {
+    const runFeature = async (feature, run) => {
       const due = automatic ? dueInBackground(feature) : shouldRunFeature(feature, status, false);
-      if (signal.aborted || (dateRunning && feature !== 'drive') || !due) continue;
+      if (signal.aborted || (dateRunning && feature !== 'drive') || !due) return;
       try {
         // Start the cooldown first: a scan cut short by leaving the page must not restart on every visit.
         // The background Drive run records its own attempt.
@@ -686,10 +687,17 @@
         await run();
       }
       catch (error) {
-        if (error.name === 'AbortError' || signal.aborted) break;
-        errors.push(error.message);
+        if (error.name !== 'AbortError' && !signal.aborted) errors.push(error.message);
       }
-    }
+    };
+    // Calendar does not wait for Drive: a first Drive sync can take many minutes, and dates matter sooner. The worker
+    // takes their steps in turn. Announcements follow Calendar, since clear test dates from them are added to it.
+    calendarTurn = (async () => {
+      await runFeature('calendar', () => runCalendar(automatic, signal));
+      await runFeature('announcements', () => runAnnouncements(signal));
+    })();
+    try { await Promise.all([runFeature('drive', drive), calendarTurn]); }
+    finally { calendarTurn = null; }
     messageText(contextInvalidated ? refreshMessage : signal.aborted ? 'Sync paused. Reopen Spectrum or choose Sync now to continue.' : errors.length ? errors.join(' ') : automatic ? '' : 'Selected features are up to date.');
     return status;
   }

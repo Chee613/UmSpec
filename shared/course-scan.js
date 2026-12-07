@@ -353,20 +353,22 @@
   }
   // Reads the section pages a course page links to (and the ones those link to), at most `limit` pages.
   // One section that cannot be opened (hidden, restricted) is skipped; a signed-out session or a stop ends the read.
-  async function sectionDocs(doc, courseId, loadDoc, limit = 40) {
+  // Up to four section pages load at once; they are read in link order, so files keep the course's order.
+  async function sectionDocs(doc, courseId, loadDoc, limit = 40, parallel = 4) {
     const rendered = renderedSections(doc), queue = sectionPageUrls(doc, courseId, rendered), visited = new Set(queue), docs = [];
     while (queue.length && docs.length < limit) {
-      const url = queue.shift();
-      let page;
-      try { page = await loadDoc(url); }
-      catch (error) {
+      const batch = queue.splice(0, Math.min(parallel, limit - docs.length));
+      const pages = await Promise.all(batch.map(url => Promise.resolve().then(() => loadDoc(url)).catch(error => {
         if (error?.name === 'AbortError' || error?.code === 'LOGIN_REQUIRED') throw error;
-        continue;
+        return null;
+      })));
+      for (const page of pages) {
+        if (!page) continue;
+        if (page.querySelector('form#login, input[name="password"]')) throw loginExpired();
+        docs.push(page);
+        renderedSections(page, rendered);
+        for (const next of sectionPageUrls(page, courseId, rendered)) if (!visited.has(next)) { visited.add(next); queue.push(next); }
       }
-      if (page.querySelector('form#login, input[name="password"]')) throw loginExpired();
-      docs.push(page);
-      renderedSections(page, rendered);
-      for (const next of sectionPageUrls(page, courseId, rendered)) if (!visited.has(next)) { visited.add(next); queue.push(next); }
     }
     return docs;
   }

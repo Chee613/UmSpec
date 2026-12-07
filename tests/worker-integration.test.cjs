@@ -1371,3 +1371,16 @@ test('clear test dates wait in Review while Calendar is off', async t => {
   const queued = await send({ type: 'QUEUE_ANNOUNCEMENTS', posts: [post], complete: true });
   assert.equal(queued.data.candidates.length, 1);
 });
+
+test('course file lists are saved per Spectrum account, only from Spectrum pages, for the three latest accounts', async t => {
+  environment(t);
+  const items = [{ url: 'https://spectrum.um.edu.my/mod/resource/view.php?id=9', name: 'Week 1' }];
+  assert.equal((await send({ type: 'COURSE_CACHE_PUT', userId: '11', courses: { 123: { items } } })).ok, true);
+  assert.deepEqual((await send({ type: 'COURSE_CACHE_GET', userId: '11' })).data[123].items, items);
+  assert.deepEqual((await send({ type: 'COURSE_CACHE_GET', userId: '22' })).data, {});
+  assert.equal((await send({ type: 'COURSE_CACHE_GET', userId: '11' }, popup)).error.code, 'FORBIDDEN');
+  assert.equal((await send({ type: 'COURSE_CACHE_GET', userId: 'x' })).error.code, 'INVALID_MESSAGE');
+  for (const userId of ['22', '33', '44']) await send({ type: 'COURSE_CACHE_PUT', userId, courses: { 5: { items } } });
+  assert.deepEqual((await send({ type: 'COURSE_CACHE_GET', userId: '11' })).data, {});
+  assert.equal(Object.keys((await send({ type: 'COURSE_CACHE_GET', userId: '22' })).data).length, 1);
+});

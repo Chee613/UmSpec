@@ -1953,9 +1953,11 @@
     }
 
     if (detectedCourses.length === 0) {
-      detectedCourses = await discoverCourses();
+      const early = prefetchedCourses && await prefetchedCourses;
+      detectedCourses = early?.length ? early : await discoverCourses();
       selectedCourseIds = new Set((globalThis.UmSpecStudentSync?.savedCourseIds?.() || detectedCourses.map(c => c.id)).map(Number));
     }
+    await applySavedCourseLists();
     if (!isExporting) {
       updateProfileUI();
       renderCoursesList();
@@ -2332,29 +2334,97 @@
     }
   }
 
-  // Background probe all detected courses for videos & item counts
-  async function backgroundScanAndProbeVideos() {
-    if (isProbingVideos || detectedCourses.length === 0) return;
-    isProbingVideos = true;
+  // File lists saved on an earlier visit by this Spectrum account (the worker keeps them). They are shown at once and
+  // read again in the background; an export always reads its courses again, so a saved list never decides what is saved.
+  let savedCourseLists = null;
+  const staleCourseIds = new Set();
+  function courseCacheMessage(message) {
+    let userId = null;
+    try { userId = syncUserId(document); } catch {}
+    if (!userId || !globalThis.chrome?.runtime?.sendMessage) return Promise.resolve(null);
+    return Promise.resolve().then(() => chrome.runtime.sendMessage({ ...message, userId })).then(res => res?.ok ? res.data : null, () => null);
+  }
+  async function applySavedCourseLists(courses = detectedCourses) {
+    savedCourseLists ||= await courseCacheMessage({ type: 'COURSE_CACHE_GET' }) || {};
+    for (const course of courses) {
+      const items = savedCourseLists[String(course.id)]?.items;
+      if (!Array.isArray(items) || courseItemsCache.has(course.id)) continue;
+      courseItemsCache.set(course.id, items);
+      if (!courseItemsSelected.has(course.id)) courseItemsSelected.set(course.id, new Set(items.map(it => it.url)));
+      staleCourseIds.add(course.id);
+    }
+  }
+  // Counting starts once Spectrum has loaded, so a new student's file counts are ready when the course list opens. It
+  // runs only when a course has no saved list or its list is over six hours old, so most visits send no extra requests.
+  // The course list is kept apart until the dialog opens, which then picks the student's saved course choice as usual.
+  const PREFETCH_AFTER_MS = 6 * 3600000;
+  let prefetchedCourses = null;
+  async function prefetchCourseLists() {
+    if (window.top !== window || prefetchedCourses || detectedCourses.length || !getSyncContext()) return;
+    prefetchedCourses = discoverCourses().catch(() => []);
+    const courses = await prefetchedCourses;
+    if (!courses.length) return;
+    await applySavedCourseLists(courses);
+    const now = Date.now();
+    if (courses.some(course => !(now - (savedCourseLists[String(course.id)]?.at || 0) < PREFETCH_AFTER_MS))) {
+      await backgroundScanAndProbeVideos(detectedCourses.length ? detectedCourses : courses);
+    }
+  }
+  function schedulePrefetch() {
+    const start = () => { prefetchCourseLists().catch(() => {}); };
+    setTimeout(() => { if (typeof requestIdleCallback === 'function') requestIdleCallback(start, { timeout: 5000 }); else start(); }, 1500);
+  }
 
-    for (const course of detectedCourses) {
-      if (!courseItemsCache.has(course.id)) {
+  // A course read again: files the student unticked stay out, and files added since the last list are included.
+  function mergeCourseItems(courseId, items) {
+    const old = courseItemsCache.get(courseId), selected = courseItemsSelected.get(courseId);
+    staleCourseIds.delete(courseId);
+    courseItemsCache.set(courseId, items);
+    if (!selected) courseItemsSelected.set(courseId, new Set(items.map(it => it.url)));
+    else if (old && selected.size) {
+      const known = new Set(old.map(it => it.url));
+      courseItemsSelected.set(courseId, new Set(items.filter(it => selected.has(it.url) || !known.has(it.url)).map(it => it.url)));
+    }
+  }
+  function refreshCourseItems(courseId, items) {
+    mergeCourseItems(courseId, items);
+    updateCourseRowPill(courseId);
+    if (inspectingCourseId === courseId) renderRightDrawerMaterials(courseId);
+  }
+  // The file choice handed to Drive sync: a file the course list has not shown yet counts as chosen.
+  function courseSelection(courseId) {
+    const selected = courseItemsSelected.get(courseId);
+    if (!selected) return null;
+    const shown = new Set((courseItemsCache.get(courseId) || []).map(it => it.url));
+    return { get size() { return selected.size; }, has: url => selected.has(url) || (selected.size > 0 && !shown.has(url)),
+      add: url => selected.add(url), delete: url => selected.delete(url) };
+  }
+
+  // Background probe all detected courses for videos & item counts: new courses first, then saved lists, three at a time.
+  async function backgroundScanAndProbeVideos(courses = detectedCourses) {
+    if (isProbingVideos || courses.length === 0) return;
+    isProbingVideos = true;
+    const queue = [...courses.filter(c => !courseItemsCache.has(c.id)), ...courses.filter(c => staleCourseIds.has(c.id))];
+    const scanned = {};
+    const next = async () => {
+      for (let course; (course = queue.shift());) {
         try {
           const parsed = await fetchAndParseCourseItems(course.id);
-          courseItemsCache.set(course.id, parsed.items);
-          if (!courseItemsSelected.has(course.id)) {
-            courseItemsSelected.set(course.id, new Set(parsed.items.map(it => it.url)));
-          }
-          updateCourseRowPill(course.id);
+          refreshCourseItems(course.id, parsed.items);
+          scanned[course.id] = { items: parsed.items };
           probeCourseVideos(parsed.items);
         } catch (e) {
-          // Ignore background pre-scan errors
+          // Ignore background pre-scan errors; a saved list stays until the next visit.
         }
       }
+    };
+    try {
+      await Promise.all([next(), next(), next()]);
+      if (Object.keys(scanned).length) await courseCacheMessage({ type: 'COURSE_CACHE_PUT', courses: scanned });
+      recalculateSelectedVideoBytes();
+    } finally {
+      isProbingVideos = false;
     }
-
-    recalculateSelectedVideoBytes();
-    isProbingVideos = false;
   }
 
   // Render Courses List (Pristine Custom Nothing Checkbox & Left Drawer Trigger)
@@ -2812,12 +2882,12 @@
       if (signal?.aborted) break;
 
       // Ensure we have items for this course
-      let items = courseItemsCache.get(course.id);
+      let items = staleCourseIds.has(course.id) ? null : courseItemsCache.get(course.id);
       if (!items) {
         try {
           const parsed = await fetchAndParseCourseItems(course.id);
           items = parsed.items;
-          courseItemsCache.set(course.id, items);
+          mergeCourseItems(course.id, items);
         } catch (e) {
           items = [];
         }
@@ -3026,10 +3096,7 @@ Output STRICTLY a JSON object with this exact structure:
       try {
         const { items, externalLinks } = await fetchAndParseCourseItems(course.id, signal, course);
 
-        courseItemsCache.set(course.id, items);
-        if (!courseItemsSelected.has(course.id)) {
-          courseItemsSelected.set(course.id, new Set(items.map(it => it.url)));
-        }
+        mergeCourseItems(course.id, items);
 
         items.forEach(it => {
           if (it.isVideo && !it.isExternal) {
@@ -3289,13 +3356,14 @@ Output STRICTLY a JSON object with this exact structure:
           const cData = cachedData.get(course.id);
           itemsToDownload = [...(cData.itemsToDownload || [])];
           externalLinks = [...(cData.externalLinks || [])];
-        } else if (courseItemsCache.has(course.id)) {
+        } else if (courseItemsCache.has(course.id) && !staleCourseIds.has(course.id)) {
           itemsToDownload = [...(courseItemsCache.get(course.id) || [])];
         } else {
+          // A list saved on an earlier visit is read again first, so new files are not missed.
           const parsed = await fetchAndParseCourseItems(course.id, currentController.signal, course);
           itemsToDownload = parsed.items;
           externalLinks = parsed.externalLinks;
-          courseItemsCache.set(course.id, itemsToDownload);
+          mergeCourseItems(course.id, itemsToDownload);
         }
 
         // Apply granular file/video selections if customized by user
@@ -3637,7 +3705,7 @@ ${Array.from(discoveredCategories).map(c => `* **${c}**`).join('\n')}
       detectedCourses = await discoverCourses();
       return detectedCourses.map(course => course.id);
     },
-    selectedUrls: courseId => courseItemsSelected.get(Number(courseId)) || null,
+    selectedUrls: courseId => courseSelection(Number(courseId)),
     videoPolicy: () => videoDownloadPreference === 'include' ? 'include' : 'links',
     destination: () => destinationMode,
     applySettings(settings) {
@@ -3668,9 +3736,10 @@ ${Array.from(discoveredCategories).map(c => `* **${c}**`).join('\n')}
   } catch {}
   // Inject UI on SPeCTRUM
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', injectTriggerButton);
+    document.addEventListener('DOMContentLoaded', () => { injectTriggerButton(); schedulePrefetch(); });
   } else {
     injectTriggerButton();
+    schedulePrefetch();
   }
 
 })();
