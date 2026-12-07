@@ -33,3 +33,4 @@ node_modules/
 .gemini/
 .superpowers/
 docs/superpowers/
+_site/
