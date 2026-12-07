@@ -61,7 +61,15 @@
         url.hostname === host || url.hostname.endsWith('.' + host));
     } catch { return false; }
   }
-  const api = { SPECTRUM_ORIGIN, hashParts, hashBytes, canonicalSource, decideFileAction, summariseResults, shouldAutoSync, isVideoMaterial };
+  // Drive folder name for one-click setup, from UM's calendar in Malaysia time: Semester 1 runs October to February,
+  // Semester 2 March to July, and the special semester August to September, all in the session that starts in October.
+  function defaultArchiveName(now = new Date()) {
+    const myt = new Date(now.getTime() + 8 * 3600000), month = myt.getUTCMonth() + 1, year = myt.getUTCFullYear();
+    const start = month >= 10 ? year : year - 1;
+    const term = month >= 10 || month <= 2 ? 'Semester 1' : month <= 7 ? 'Semester 2' : 'Special Semester';
+    return start + '-' + (start + 1) + ' ' + term;
+  }
+  const api = { SPECTRUM_ORIGIN, defaultArchiveName, hashParts, hashBytes, canonicalSource, decideFileAction, summariseResults, shouldAutoSync, isVideoMaterial };
   root.UmSpecSync = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(globalThis);

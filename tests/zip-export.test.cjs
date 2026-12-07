@@ -14,7 +14,7 @@ function activity(type, id, name, query = '') {
     querySelector: selector => selector === 'a' ? link : selector === '.instancename' ? { innerText: name } : null };
 }
 async function zipHarness(activities, sources, deselected = [], options = {}) {
-  const ui = new Map();
+  const ui = new Map(), readyListeners = [];
   let uiAvailable = !options.discoverBeforeModal;
   const requested = [];
   const binaryReads = [];
@@ -39,8 +39,11 @@ async function zipHarness(activities, sources, deselected = [], options = {}) {
     localStorage: { getItem: key => preferences.get(key) ?? null, setItem: (key, value) => preferences.set(key, value) },
     confirm(message) { prompts.push(message); return options.aiConsent === true; },
     alert(message) { throw new Error(message); },
+    ...(options.chrome ? { chrome: options.chrome } : {}),
+    ...(options.sesskey ? { M: { cfg: { sesskey: options.sesskey, userId: options.userId } } } : {}),
     document: {
-      readyState: 'loading', addEventListener() {}, activeElement: null,
+      readyState: 'loading', addEventListener(type, listener) { if (type === 'DOMContentLoaded') readyListeners.push(listener); }, activeElement: null,
+      scripts: options.userId ? [{ textContent: 'M.cfg = {"userId":' + options.userId + '};' }] : [],
       querySelector: () => null,
       querySelectorAll: selector => selector.includes('/course/view.php?id=') ? [courseLink] : [],
       getElementById(id) {
@@ -83,6 +86,7 @@ async function zipHarness(activities, sources, deselected = [], options = {}) {
     }
   };
   context.window = context;
+  context.top = context;
   vm.createContext(context);
   vm.runInContext(fs.readFileSync('content/materials.js', 'utf8'), context);
   vm.runInContext(fs.readFileSync('content/content.js', 'utf8'), context);
@@ -91,6 +95,7 @@ async function zipHarness(activities, sources, deselected = [], options = {}) {
     context.UmSpecExporter.setSelectedCourses(['123']);
     uiAvailable = true;
   }
+  if (options.beforeModal) await options.beforeModal({ context, requested, ready: () => readyListeners.forEach(listener => listener()) });
   await context.UmSpecExporter.openModal();
   for (let i = 0; i < 20 && !context.UmSpecExporter.selectedUrls(123); i++) await new Promise(setImmediate);
   const selected = context.UmSpecExporter.selectedUrls(123);
@@ -178,6 +183,68 @@ test('ZIP runtime retains same-name folder children and assignment paths without
   assert.equal(await archive.file('WIX1001 Computing/Assignments & Projects/brief.pdf').async('string'), 'assignment attachment');
   assert.equal(requested.includes(excluded), false);
   assert.ok(archive.file('SEMESTER_AUDIT_REPORT.md'));
+});
+
+test('a course list saved on an earlier visit shows at once, keeps unticked files out and lets new files in', async () => {
+  const first = ORIGIN + '/pluginfile.php/44/mod_folder/content/0/a/notes.pdf';
+  const attachment = ORIGIN + '/pluginfile.php/45/mod_assign/introattachment/0/brief.pdf';
+  const folder = ORIGIN + '/mod/folder/view.php?id=7', unticked = ORIGIN + '/mod/resource/view.php?id=9';
+  const messages = [];
+  const saved = { 123: { at: 1, items: [{ url: folder, name: 'Lecture Folder' }, { url: unticked, name: 'Excluded' }] } };
+  const chrome = { runtime: { sendMessage: async message => {
+    messages.push(message);
+    if (message.type === 'COURSE_CACHE_GET') return { ok: true, data: saved };
+    if (message.type === 'COURSE_CACHE_PUT') return { ok: true, data: { saved: 1 } };
+    return { ok: true, data: null };
+  } } };
+  const { archive, requested } = await zipHarness([activity('folder', 7, 'Lecture Folder'), activity('assign', 8, 'Project brief Assignment'), activity('resource', 9, 'Excluded')], {
+    [folder]: 'folder fixture',
+    'folder fixture': [anchor(first, 'notes.pdf')],
+    [ORIGIN + '/mod/assign/view.php?id=8']: 'assignment fixture',
+    'assignment fixture': [anchor(attachment, 'brief.pdf')],
+    [first]: { bytes: new TextEncoder().encode('first child') },
+    [attachment]: { bytes: new TextEncoder().encode('new since the saved list') }
+  }, [unticked], { chrome, userId: 4321, beforeExport: async ({ exporter }) => {
+    // Drive sync's choice: the unticked file stays out, a file the list never showed is in.
+    const choice = exporter.selectedUrls(123);
+    assert.equal(choice.has(unticked), false);
+    assert.equal(choice.has(ORIGIN + '/mod/resource/view.php?id=46'), true);
+  } });
+  assert.equal(messages.find(m => m.type === 'COURSE_CACHE_GET')?.userId, '4321');
+  assert.equal(await archive.file('WIX1001 Computing/Lecture Slides/notes.pdf').async('string'), 'first child');
+  assert.equal(await archive.file('WIX1001 Computing/Assignments & Projects/brief.pdf').async('string'), 'new since the saved list');
+  assert.equal(requested.includes(unticked), false);
+  for (let i = 0; i < 20 && !messages.some(m => m.type === 'COURSE_CACHE_PUT'); i++) await new Promise(setImmediate);
+  const put = messages.find(m => m.type === 'COURSE_CACHE_PUT');
+  assert.equal(put?.userId, '4321');
+  assert.equal(put.courses[123].items.length, 3);
+});
+
+test('counting starts when Spectrum loads for a course with no recent saved list, and not when the list is recent', async () => {
+  const coursePage = ORIGIN + '/course/view.php?id=123';
+  const run = async saved => {
+    const messages = [];
+    const chrome = { runtime: { sendMessage: async message => {
+      messages.push(message);
+      return { ok: true, data: message.type === 'COURSE_CACHE_GET' ? saved : null };
+    } } };
+    let loadRequests = null;
+    await zipHarness([activity('resource', 9, 'Week 1 notes')], {}, [], { chrome, userId: 4321, sesskey: 'abc123', beforeModal: async ({ requested, ready }) => {
+      ready();
+      const until = Date.now() + 4000;
+      while (Date.now() < until && !(saved[123] ? messages.some(m => m.type === 'COURSE_CACHE_GET') : messages.some(m => m.type === 'COURSE_CACHE_PUT'))) {
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      await new Promise(resolve => setTimeout(resolve, 50));
+      loadRequests = requested.filter(url => url === coursePage).length;
+    } });
+    return { loadRequests, messages };
+  };
+  const fresh = await run({});
+  assert.equal(fresh.loadRequests, 1, 'a course with no saved list is counted once Spectrum has loaded');
+  assert.equal(fresh.messages.find(m => m.type === 'COURSE_CACHE_PUT')?.courses[123].items.length, 1);
+  const recent = await run({ 123: { at: Date.now() - 60000, items: [{ url: ORIGIN + '/mod/resource/view.php?id=9', name: 'Week 1 notes' }] } });
+  assert.equal(recent.loadRequests, 0, 'a list saved a minute ago needs no request on load');
 });
 
 test('ZIP linked-only videos do not write raw Spectrum session credentials into the archive', async () => {

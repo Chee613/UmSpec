@@ -28,6 +28,7 @@ test('automatic Drive visits require a first successful sync but can resume an a
   assert.equal(sync.shouldRunFeature('drive', { ...status, job: { done: false, status: 'running' } }, true), true);
   assert.equal(sync.shouldRunFeature('drive', { ...status, job: { done: false, status: 'paused' } }, true), false);
   assert.equal(sync.shouldRunFeature('drive', { ...status, syncTimes: { drive: { lastSuccessfulSyncAt: 1 } } }, true), true);
+  assert.equal(sync.shouldRunFeature('drive', { ...status, syncTimes: { drive: { lastCompletedSyncAt: 1 } } }, true), true, 'a finished sync with a failed file counts');
 });
 
 test('Spectrum URL boundary rejects foreign hosts, login paths and session secrets', () => {
@@ -51,6 +52,24 @@ test('official adapter filters selected course deadlines and explicit course mee
   assert.equal(result[0].start, '2026-11-15T23:59:00+08:00');
   assert.equal(result[1].end, '2026-11-15T09:00:00+08:00');
   assert.match(result[0].sourceRevision, /^[a-f0-9]{64}$/);
+});
+
+test('official adapter keeps Turnitin and other activity deadlines, quiz openings and group events, but not classes', async () => {
+  const result = await sync.adaptCalendarResponse([{ data: { weeks: [{ days: [{ events: [
+    { id: 81, course: { id: 123 }, name: 'Final report', eventtype: 'due', modulename: 'turnitintooltwo', timestart: 1794758340, timeduration: 0,
+      url: 'https://spectrum.um.edu.my/mod/turnitintooltwo/view.php?id=55' },
+    { id: 82, course: { id: 123 }, name: 'QUIZ: Barriers opens', eventtype: 'open', modulename: 'quiz', timestart: 1794700800, timeduration: 0 },
+    { id: 83, course: { id: 123 }, name: 'Midterm test (OCC 4)', eventtype: 'group', timestart: 1794700800, timeduration: 3600 },
+    { id: 84, course: { id: 123 }, name: 'Lab attendance', eventtype: 'attendance', modulename: 'attendance', timestart: 1794700800, timeduration: 7200 },
+    { id: 85, course: { id: 123 }, name: 'Personal note', eventtype: 'user', timestart: 1794700800, timeduration: 0 }
+  ] }] }] } }], ['123']);
+  const byId = id => result.find(record => record.sourceKey.endsWith(':event:' + id));
+  assert.deepEqual(result.map(record => record.sourceKey.split(':').pop()).sort(), ['81', '82', '83']);
+  assert.equal(byId(81).title, 'Due at: Final report');
+  assert.equal(byId(81).sourceUrl, 'https://spectrum.um.edu.my/mod/turnitintooltwo/view.php?id=55');
+  assert.doesNotMatch(byId(81).description, /Spectrum:/, 'no submission status is guessed for Turnitin');
+  assert.equal(byId(82).title, 'QUIZ: Barriers opens');
+  assert.equal(byId(83).end, '2026-11-15T09:00:00+08:00');
 });
 
 test('unavailable or malformed calendar capability is never an empty successful scan', async () => {
@@ -281,7 +300,7 @@ test('stopping a date scan never commits a partial post-cancellation inventory',
   assert.equal(messages.some(m => m.type === 'SAVE_DATE_SCAN' || m.type === 'BEGIN_CALENDAR_SYNC'), false);
 });
 
-test('stopping dates during a pending Drive handoff resolves without cancelling the file writer', async t => {
+test('dates go to Calendar while Drive is still syncing, without pausing the file writer', async t => {
   const previous = { chrome: global.chrome, exporter: global.UmSpecExporter, fetch: global.fetch, parser: global.DOMParser };
   t.after(() => { global.chrome = previous.chrome; global.UmSpecExporter = previous.exporter; global.fetch = previous.fetch; global.DOMParser = previous.parser; });
   const messages = [];
@@ -317,17 +336,50 @@ test('stopping dates during a pending Drive handoff resolves without cancelling 
     await driveEntered;
     dateJob = sync.analyseDates({ force: true });
     await scanSaved;
-    await new Promise(setImmediate);
-    sync.stopDateAnalysis();
-    const stopped = await Promise.race([dateJob.then(() => true), new Promise(resolve => setImmediate(() => resolve(false)))]);
-    assert.equal(stopped, true, 'date cancellation must not wait for the unfinished Drive request');
+    const finished = await Promise.race([dateJob.then(() => true), new Promise(resolve => setTimeout(() => resolve(false), 500))]);
+    assert.equal(finished, true, 'dates must not wait for the unfinished Drive request');
     assert.equal(driveFinished, false, 'the file writer must remain independently active');
-    assert.equal(messages.some(message => message.type === 'PAUSE_SYNC' || message.type === 'BEGIN_CALENDAR_SYNC'), false,
-      'stopping before Calendar owns the writer must not pause Drive or start Calendar');
+    assert.ok(messages.some(message => message.type === 'BEGIN_CALENDAR_SYNC' && message.useDateScan), 'dates went to Calendar while Drive was syncing');
+    assert.equal(messages.some(message => message.type === 'PAUSE_SYNC'), false, 'Drive must not be paused');
   } finally {
     releaseDrive();
     await fileJob;
     await dateJob;
+  }
+});
+
+test('a sync starts Calendar while a long Drive job is still running', async t => {
+  const previous = { chrome: global.chrome, exporter: global.UmSpecExporter, fetch: global.fetch, parser: global.DOMParser };
+  t.after(() => { global.chrome = previous.chrome; global.UmSpecExporter = previous.exporter; global.fetch = previous.fetch; global.DOMParser = previous.parser; });
+  const messages = [];
+  let releaseDrive, calendarBegun;
+  const driveRelease = new Promise(resolve => { releaseDrive = resolve; });
+  const calendarStarted = new Promise(resolve => { calendarBegun = resolve; });
+  let state = { configured: true, bindingHash: 'same-student', tabId: 1, account: { features: ['drive', 'calendar'] },
+    settings: { mode: 'drive', autoSync: true, calendarEnabled: true, announcementScanning: false, courseIds: ['123'], archiveId: 'Semester' },
+    syncTimes: {}, events: [], candidates: [],
+    job: { id: 'drive-job', tabId: 1, status: 'running', done: false, cursor: 92, total: 437 } };
+  global.UmSpecExporter = { getContext: () => ({ userId: '42', origin: 'https://spectrum.um.edu.my' }),
+    selectedCourses: () => [{ id: 123 }], getSesskey: () => 'fixture' };
+  global.DOMParser = class { parseFromString() { return { querySelector: () => null, querySelectorAll: () => [] }; } };
+  global.fetch = async url => ({ ok: true, url, text: async () => '<html></html>', json: async () => [{ data: { weeks: [] } }] });
+  global.chrome = { runtime: { sendMessage: async message => {
+    messages.push(message.type);
+    if (message.type === 'DRIVE_STEP') {
+      await driveRelease;
+      state = { ...state, job: { ...state.job, done: true, status: 'complete', summary: { failed: 0, conflicts: 0 } } };
+    }
+    if (message.type === 'BEGIN_CALENDAR_SYNC') calendarBegun();
+    return { ok: true, data: structuredClone(state) };
+  } } };
+  const syncing = sync.syncNow({ automatic: true });
+  try {
+    const started = await Promise.race([calendarStarted.then(() => true), new Promise(resolve => setTimeout(() => resolve(false), 1000))]);
+    assert.equal(started, true, 'Calendar must not wait for the Drive job');
+    assert.ok(messages.includes('DRIVE_STEP'), 'Drive is syncing at the same time');
+  } finally {
+    releaseDrive();
+    await syncing;
   }
 });
 
@@ -436,4 +488,13 @@ test('a deadline for another OCC is kept in Calendar but labelled as not the stu
   assert.match(line(4), /^Spectrum: nothing left to submit$/m, 'the student\'s own OCC');
   const unknown = await sync.adaptCalendarResponse(payload, ['25559'], { mine: () => null, ai: () => null });
   assert.match(unknown.find(r => r.sourceKey.endsWith(':event:1')).description, /not submitted yet/, 'with no known OCC nothing is hidden');
+});
+
+test('the logo button asks for setup until courses are chosen and Google is connected', () => {
+  const ready = { bindingHash: 'b', settings: { courseIds: ['1'] }, account: { features: ['drive'] } };
+  assert.equal(sync.needsSetup(ready), false);
+  assert.equal(sync.needsSetup({ ...ready, settings: { courseIds: [] } }), true);
+  assert.equal(sync.needsSetup({ ...ready, account: null }), true);
+  assert.equal(sync.needsSetup({ ...ready, bindingHash: null }), false, 'signed-out Spectrum is a sign-in problem, not setup');
+  assert.equal(sync.needsSetup(null), false);
 });

@@ -350,8 +350,19 @@
     }).filter(Boolean);
     const detected = {};
     for (const [id, value] of Object.entries(data.detectedOcc || {})) if (ids.has(id) && /^\d{1,2}[A-Z]?$/.test(value?.occ || '')) detected[id] = { occ: value.occ, source: value.source === 'group' ? 'group' : 'attendance' };
+    // Announcement forums per course from the last full pass, so a quick pass can read new announcements too.
+    const forums = {};
+    for (const [id, list] of Object.entries(data.forums && typeof data.forums === 'object' ? data.forums : {})) {
+      if (!ids.has(id) || !Array.isArray(list)) continue;
+      forums[id] = list.slice(0, 5).map(f => {
+        const url = safeUrl(f?.url, { spectrumOnly: true });
+        const parsed = url ? new URL(url) : null;
+        return parsed?.pathname === '/mod/forum/view.php' && positiveId(parsed.searchParams.get('id'))
+          ? { url: ORIGIN + '/mod/forum/view.php?id=' + parsed.searchParams.get('id'), occ: Array.isArray(f.occ) ? f.occ.slice(0, 12).map(t => clip(t, 4)) : null } : null;
+      }).filter(Boolean);
+    }
     // Version 2: activity names are read per <li id="module-N">; version-1 data may pair an ID with a neighbour's name.
-    return { version: DATA_VERSION, collectedAt: time(data.collectedAt) ?? now, fullAt: time(data.fullAt), userHash: clip(data.userHash, 64), courses, items, materials, detectedOcc: detected,
+    return { version: DATA_VERSION, forums, collectedAt: time(data.collectedAt) ?? now, fullAt: time(data.fullAt), userHash: clip(data.userHash, 64), courses, items, materials, detectedOcc: detected,
       statusKnown: Boolean(data.statusKnown), warnings: (Array.isArray(data.warnings) ? data.warnings : []).slice(0, 10).map(w => clip(w, 200)) };
   }
   function attendanceItems(sessions) {
@@ -488,7 +499,7 @@
 
   // ---------- Interface text ----------
   const STRINGS = {
-    en: { planner: 'Planner', today: 'Today', week: 'Week', calendar: 'Calendar', list: 'List', timetable: 'Timetable', materials: 'Materials', settings: 'Settings',
+    en: { showDetails: 'Tap for details', flipBack: 'Back', chooseCourse: 'Choose a course', planner: 'Planner', today: 'Today', week: 'Week', calendar: 'Calendar', list: 'List', timetable: 'Timetable', materials: 'Materials', settings: 'Settings',
       refresh: 'Refresh', refreshing: 'Refreshing…', allCourses: 'All', assignment: 'Assignment', quiz: 'Quiz', attendance: 'Attendance', notice: 'Notice', event: 'Event',
       overdue: 'Overdue', todo: 'To do', done: 'Submitted', past: 'Closed', open: 'Check-in open', attended: 'Present', missed: 'Absent', live: 'Now', upcoming: 'Upcoming', new: 'New', info: '', unknown: 'Status unknown',
       dots: 'Dots', count: 'Count', newest: 'Newest', oldest: 'Oldest', nothingDay: 'Nothing scheduled for this day.', nothing: 'Nothing to show yet. Open Spectrum and choose Refresh.',
@@ -501,7 +512,7 @@
       sidePanel: 'Side panel', popOut: 'Pop out', clearData: 'Clear planner data', noTimetable: 'No class sessions found. Attendance activities provide the timetable.',
       dueIn: 'Due in', ago: 'ago', noDeadline: 'No deadline', live2: 'LIVE', sessions: 'sessions', notSignedIn: 'Sign in to Spectrum, then choose Refresh.', partial: 'Some courses could not be read:',
       courses: 'Courses', type: 'Type', all: 'All', zipping: 'Packaging', of: 'of', previewUnavailable: 'Preview is not available for this file type.', close: 'Close', permissionDenied: 'Notifications were not allowed.', coursePack: 'Course pack (.zip)' },
-    ms: { planner: 'Perancang', today: 'Hari ini', week: 'Minggu', calendar: 'Kalendar', list: 'Senarai', timetable: 'Jadual', materials: 'Bahan', settings: 'Tetapan',
+    ms: { showDetails: 'Ketik untuk butiran', flipBack: 'Kembali', chooseCourse: 'Pilih kursus', planner: 'Perancang', today: 'Hari ini', week: 'Minggu', calendar: 'Kalendar', list: 'Senarai', timetable: 'Jadual', materials: 'Bahan', settings: 'Tetapan',
       refresh: 'Muat semula', refreshing: 'Memuat semula…', allCourses: 'Semua', assignment: 'Tugasan', quiz: 'Kuiz', attendance: 'Kehadiran', notice: 'Notis', event: 'Acara',
       overdue: 'Lewat', todo: 'Belum siap', done: 'Dihantar', past: 'Ditutup', open: 'Daftar masuk dibuka', attended: 'Hadir', missed: 'Tidak hadir', live: 'Sekarang', upcoming: 'Akan datang', new: 'Baharu', info: '', unknown: 'Status tidak diketahui',
       dots: 'Titik', count: 'Kiraan', newest: 'Terbaru', oldest: 'Terlama', nothingDay: 'Tiada jadual pada hari ini.', nothing: 'Belum ada data. Buka Spectrum dan pilih Muat semula.',
@@ -514,7 +525,7 @@
       sidePanel: 'Panel sisi', popOut: 'Tetingkap baharu', clearData: 'Padam data perancang', noTimetable: 'Tiada sesi kelas ditemui. Jadual dibina daripada aktiviti kehadiran.',
       dueIn: 'Tamat dalam', ago: 'lalu', noDeadline: 'Tiada tarikh akhir', live2: 'LANGSUNG', sessions: 'sesi', notSignedIn: 'Log masuk ke Spectrum, kemudian pilih Muat semula.', partial: 'Sesetengah kursus tidak dapat dibaca:',
       courses: 'Kursus', type: 'Jenis', all: 'Semua', zipping: 'Membungkus', of: 'daripada', previewUnavailable: 'Pratonton tidak tersedia untuk jenis fail ini.', close: 'Tutup', permissionDenied: 'Pemberitahuan tidak dibenarkan.', coursePack: 'Pek kursus (.zip)' },
-    zh: { planner: '学习规划', today: '今天', week: '第', calendar: '日历', list: '列表', timetable: '课表', materials: '课程资料', settings: '设置',
+    zh: { showDetails: '点击查看详情', flipBack: '返回', chooseCourse: '选择课程', planner: '学习规划', today: '今天', week: '第', calendar: '日历', list: '列表', timetable: '课表', materials: '课程资料', settings: '设置',
       refresh: '刷新', refreshing: '正在刷新…', allCourses: '全部', assignment: '作业', quiz: '测验', attendance: '签到', notice: '通知', event: '活动',
       overdue: '已逾期', todo: '待完成', done: '已提交', past: '已截止', open: '签到开放中', attended: '已签到', missed: '缺席', live: '进行中', upcoming: '即将到来', new: '新', info: '', unknown: '状态未知',
       dots: '圆点', count: '数量', newest: '最新', oldest: '最早', nothingDay: '这一天没有安排。', nothing: '暂无数据。请打开 Spectrum 并点击刷新。',
@@ -532,19 +543,26 @@
   // Overview and sync status strings.
   Object.assign(STRINGS.en, { overview: 'Overview', syncStatus: 'Sync status', drive: 'Google Drive', gcal: 'Google Calendar', plannerData: 'Planner',
     stSynced: 'Up to date', stSyncing: 'Syncing', stPaused: 'Paused', stAttention: 'Needs attention', stNotConnected: 'Not connected', stOff: 'Turned off', stNever: 'Not synced yet',
-    connectHint: 'Connect it from the UM Spec toolbar button.', lastSync: 'Last sync', items: 'items', dates: 'dates saved', inBackground: 'in the background',
+    connectHint: 'Connect it in the Sync tab.', lastSync: 'Last sync', items: 'items', dates: 'dates saved', inBackground: 'in the background',
     openFolder: 'Open folder', openCalendar: 'Open calendar', dueWeek: 'Due in 7 days', overdueNow: 'Overdue', classesToday: 'Classes today', filesSynced: 'Files in Drive',
     allGood: 'All synced', justNow: 'just now', needAttention: 'need attention' });
   Object.assign(STRINGS.ms, { overview: 'Ringkasan', syncStatus: 'Status penyegerakan', drive: 'Google Drive', gcal: 'Google Calendar', plannerData: 'Perancang',
     stSynced: 'Terkini', stSyncing: 'Sedang disegerakkan', stPaused: 'Dijeda', stAttention: 'Perlu perhatian', stNotConnected: 'Belum disambung', stOff: 'Dimatikan', stNever: 'Belum disegerakkan',
-    connectHint: 'Sambungkan melalui butang UM Spec di bar alat.', lastSync: 'Penyegerakan terakhir', items: 'item', dates: 'tarikh disimpan', inBackground: 'di latar belakang',
+    connectHint: 'Sambungkan di tab Segerak.', lastSync: 'Penyegerakan terakhir', items: 'item', dates: 'tarikh disimpan', inBackground: 'di latar belakang',
     openFolder: 'Buka folder', openCalendar: 'Buka kalendar', dueWeek: 'Tamat dalam 7 hari', overdueNow: 'Lewat', classesToday: 'Kelas hari ini', filesSynced: 'Fail dalam Drive',
     allGood: 'Semua disegerakkan', justNow: 'baru sahaja', needAttention: 'perlu perhatian' });
   Object.assign(STRINGS.zh, { overview: '概览', syncStatus: '同步状态', drive: 'Google 云端硬盘', gcal: 'Google 日历', plannerData: '计划',
     stSynced: '已是最新', stSyncing: '同步中', stPaused: '已暂停', stAttention: '需要处理', stNotConnected: '未连接', stOff: '已关闭', stNever: '尚未同步',
-    connectHint: '请通过工具栏的 UM Spec 按钮连接。', lastSync: '上次同步', items: '项', dates: '个日期已保存', inBackground: '（后台）',
+    connectHint: '请在「同步」标签页中连接。', lastSync: '上次同步', items: '项', dates: '个日期已保存', inBackground: '（后台）',
     openFolder: '打开文件夹', openCalendar: '打开日历', dueWeek: '7 天内截止', overdueNow: '已逾期', classesToday: '今日课程', filesSynced: '已存入云端硬盘',
     allGood: '全部已同步', justNow: '刚刚', needAttention: '项需要处理' });
+  // Side panel hub: Sync tab, greeting and photo credit.
+  Object.assign(STRINGS.en, { syncTab: 'Sync', morning: 'Good morning', afternoon: 'Good afternoon', evening: 'Good evening', about: 'About',
+    photoBy: 'Photo' });
+  Object.assign(STRINGS.ms, { syncTab: 'Segerak', morning: 'Selamat pagi', afternoon: 'Selamat petang', evening: 'Selamat malam', about: 'Perihal',
+    photoBy: 'Foto' });
+  Object.assign(STRINGS.zh, { syncTab: '同步', morning: '早上好', afternoon: '下午好', evening: '晚上好', about: '关于',
+    photoBy: '照片' });
   // The planner keeps one account's data. This tag (also stored with the data) tells whose it is, without storing the ID.
   async function accountTag(userId) {
     if (!/^[1-9]\d*$/.test(String(userId || ''))) return '';

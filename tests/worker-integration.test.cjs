@@ -1197,6 +1197,8 @@ test('background sync waits for its cooldown and needs one finished manual sync 
   assert.equal(worker.backgroundDue({ ...binding, syncTimes: { drive: { ...binding.syncTimes.drive, lastAttemptAt: now - 5 * 60000 } } }, now), false);
   assert.equal(worker.backgroundDue({ ...binding, syncTimes: { drive: { lastAttemptAt: 0 } } }, now), false);
   assert.equal(worker.backgroundDue({ ...binding, settings: { ...binding.settings, autoSync: false } }, now), false);
+  // A first sync that finished with a failed file or a conflict still unlocks automatic updates.
+  assert.equal(worker.backgroundDue({ ...binding, syncTimes: { drive: { lastCompletedSyncAt: now - 86400000, lastAttemptAt: now - 20 * 60000 } } }, now), true);
 });
 
 test('a material whose Spectrum identity drifted reuses its identical Drive file instead of uploading a duplicate', async t => {
@@ -1299,4 +1301,86 @@ test('a trashed extra copy is not flagged after the kept copy was renamed to its
   const again = await run([image('e', '11', 'W01 Course Map.png'), image('f', '12', 'W01 Teaching Team.png')]);
   assert.equal(env.files.get(kept.id).name, 'W01 Course Map.png');
   assert.equal(again.results.some(result => ['trashed', 'conflict'].includes(result.action)), false, JSON.stringify(again.results));
+});
+
+test('one-click setup connects Drive and Calendar together, and only from the extension page', async t => {
+  const env = environment(t);
+  assert.equal((await send({ type: 'SET_CONTEXT', userId: '42' })).ok, true);
+  const refused = await send({ type: 'CONNECT_GOOGLE', feature: 'all' });
+  assert.equal(refused.ok, false);
+  assert.equal(refused.error.code, 'FORBIDDEN');
+  const connected = await send({ type: 'CONNECT_GOOGLE', feature: 'all' }, popup);
+  assert.equal(connected.ok, true, JSON.stringify(connected));
+  assert.deepEqual([...connected.data.account.features].sort(), ['calendar', 'drive']);
+  assert.equal(connected.data.settings.mode, 'drive');
+  assert.equal(connected.data.settings.calendarEnabled, true);
+  assert.deepEqual([...env.state().bindings[connected.data.bindingHash].features].sort(), ["calendar", "drive"]);
+});
+
+test('clear test dates are added to Calendar after a scan, once per sitting; unclear ones stay in Review', async t => {
+  const env = environment(t);
+  await connectCalendar();
+  const jobId = await beginCalendar();
+  await send({ type: 'CALENDAR_STEP', jobId });
+  await send({ type: 'CALENDAR_STEP', jobId });
+  await send({ type: 'SAVE_SETTINGS', settings: { announcementScanning: true } });
+  const previous = globalThis.UmSpecCalendar, written = [];
+  t.after(() => { globalThis.UmSpecCalendar = previous; });
+  globalThis.UmSpecCalendar = { ...previous, syncEvent: async (binding, event, persist) => { written.push(event); return previous.syncEvent(binding, event, persist); } };
+  const base = announcementPost();
+  const posts = [
+    { ...base, postId: '20', sourceUrl: 'https://spectrum.um.edu.my/mod/forum/discuss.php?d=20#p20', title: 'Online Test Rescheduled',
+      text: 'The online test is on 15 November 2036 from 4:00 PM to 6:00 PM at Exam Hall 2.' },
+    { ...base, postId: '21', sourceUrl: 'https://spectrum.um.edu.my/mod/forum/discuss.php?d=21#p21', title: 'Online Test Relocated',
+      text: 'The test moves to DK1 on 15 November 2036, from 4:00 PM to 6:00 PM.' },
+    { ...base, postId: '22', sourceUrl: 'https://spectrum.um.edu.my/mod/forum/discuss.php?d=22#p22', title: 'Quiz 3', text: 'Quiz 3 will be held on 20 November 2036.' }
+  ];
+  const queued = await send({ type: 'QUEUE_ANNOUNCEMENTS', posts, complete: true });
+  assert.equal(queued.ok, true, JSON.stringify(queued));
+  assert.equal(written.length, 1, 'two posts about one sitting make one Calendar entry');
+  assert.equal(written[0].title, 'Online Test Rescheduled');
+  assert.equal(written[0].start, '2036-11-15T16:00:00+08:00');
+  assert.deepEqual(queued.data.candidates.map(candidate => candidate.postId), ['22'], 'a test without a time waits for review');
+  const binding = env.state().bindings[queued.data.bindingHash];
+  assert.equal(Object.values(binding.candidates).filter(candidate => candidate.autoAdded).length, 2);
+});
+
+test('the Dates tab scan adds clear test dates to Calendar too', async t => {
+  environment(t);
+  const connected = await connectCalendar();
+  const jobId = await beginCalendar();
+  await send({ type: 'CALENDAR_STEP', jobId });
+  await send({ type: 'CALENDAR_STEP', jobId });
+  const previous = globalThis.UmSpecCalendar, written = [];
+  t.after(() => { globalThis.UmSpecCalendar = previous; });
+  globalThis.UmSpecCalendar = { ...previous, syncEvent: async (binding, event, persist) => { written.push(event); return previous.syncEvent(binding, event, persist); } };
+  const post = { ...announcementPost(), title: 'Online Test Relocated', text: 'The test moves to DK1 on 15 November 2036, from 4:00 PM to 6:00 PM.' };
+  const scanned = await send({ type: 'SAVE_DATE_SCAN', bindingHash: connected.bindingHash, courseIds: ['123'], records: [],
+    posts: [post], complete: true, announcementCursor: null, failures: [] });
+  assert.equal(scanned.ok, true, JSON.stringify(scanned));
+  assert.equal(written.length, 1);
+  assert.equal(written[0].start, '2036-11-15T16:00:00+08:00');
+  assert.deepEqual(scanned.data.candidates, []);
+});
+
+test('clear test dates wait in Review while Calendar is off', async t => {
+  environment(t);
+  await connectCalendar();
+  await send({ type: 'SAVE_SETTINGS', settings: { announcementScanning: true, calendarEnabled: false } });
+  const post = { ...announcementPost(), title: 'Midterm test', text: 'Midterm test on 15 November 2036 from 2:00 PM to 4:00 PM.' };
+  const queued = await send({ type: 'QUEUE_ANNOUNCEMENTS', posts: [post], complete: true });
+  assert.equal(queued.data.candidates.length, 1);
+});
+
+test('course file lists are saved per Spectrum account, only from Spectrum pages, for the three latest accounts', async t => {
+  environment(t);
+  const items = [{ url: 'https://spectrum.um.edu.my/mod/resource/view.php?id=9', name: 'Week 1' }];
+  assert.equal((await send({ type: 'COURSE_CACHE_PUT', userId: '11', courses: { 123: { items } } })).ok, true);
+  assert.deepEqual((await send({ type: 'COURSE_CACHE_GET', userId: '11' })).data[123].items, items);
+  assert.deepEqual((await send({ type: 'COURSE_CACHE_GET', userId: '22' })).data, {});
+  assert.equal((await send({ type: 'COURSE_CACHE_GET', userId: '11' }, popup)).error.code, 'FORBIDDEN');
+  assert.equal((await send({ type: 'COURSE_CACHE_GET', userId: 'x' })).error.code, 'INVALID_MESSAGE');
+  for (const userId of ['22', '33', '44']) await send({ type: 'COURSE_CACHE_PUT', userId, courses: { 5: { items } } });
+  assert.deepEqual((await send({ type: 'COURSE_CACHE_GET', userId: '11' })).data, {});
+  assert.equal(Object.keys((await send({ type: 'COURSE_CACHE_GET', userId: '22' })).data).length, 1);
 });

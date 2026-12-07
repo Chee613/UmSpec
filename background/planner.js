@@ -4,6 +4,7 @@
   const core = () => root.UmSpecPlannerCore || require('../shared/planner-core.js');
   const DATA = 'umspecPlanner', PREFS = 'umspecPlannerPrefs', PLAN = 'umspecPlannerReminders', COURSE_AI = 'umspecCourseAI';
   const courseAI = () => root.UmSpecCourseAI || require('../shared/course-ai.js');
+  const OPEN_VIEW = 'umspecOpenView';
   const ALARM_PREFIX = 'umspec-r:', BADGE_ALARM = 'umspec-badge';
   const error = (code, message) => Object.assign(new Error(message), { code });
   const defaults = () => ({ lang: 'en', theme: 'light', occ: {}, showAllOcc: false, courseAI: false, view: 'calendar', calendarMode: 'dots',
@@ -69,6 +70,23 @@
     chrome.notifications.clear(id);
   }
   function openPlanner() { return chrome.tabs.create({ url: chrome.runtime.getURL('dashboard/dashboard.html') }); }
+  // First click on the Spectrum logo button before setup: open the side panel at its Sync tab, where one button
+  // connects Google and runs the first sync. Chrome lets the panel open only during the click, so it is asked first;
+  // when it refuses, a small window with the same controls opens beside the Spectrum tab instead.
+  function openSetup(sender) {
+    if (trusted(sender) !== 'content') throw error('FORBIDDEN', 'Unknown planner sender.');
+    const tab = sender.tab;
+    const panel = chrome.sidePanel?.open ? chrome.sidePanel.open({ windowId: tab.windowId }) : Promise.reject(new Error('No side panel.'));
+    chrome.storage.session?.set({ [OPEN_VIEW]: 'sync' })?.catch?.(() => {});
+    return panel.then(() => {
+      chrome.runtime.sendMessage({ type: 'UMSPEC_SHOW_VIEW', view: 'sync' }).catch(() => {});
+      return { opened: 'panel' };
+    }, async () => {
+      await chrome.storage.session?.remove(OPEN_VIEW)?.catch?.(() => {});
+      await chrome.windows.create({ url: chrome.runtime.getURL('popup/popup.html?tabId=' + tab.id), type: 'popup', width: 400, height: 680 });
+      return { opened: 'window' };
+    });
+  }
 
   async function handle(message, sender) {
     const kind = trusted(sender);
@@ -87,7 +105,7 @@
       // Data from an older parser counts as never fully refreshed, so the next visit replaces it.
       const current = data?.version === core().DATA_VERSION;
       return { collectedAt: current ? data.collectedAt || null : null, fullAt: current ? data.fullAt || null : null, userHash: data?.userHash || null, occ: prefs.occ, detectedOcc: current ? data.detectedOcc || {} : {},
-        showAllOcc: prefs.showAllOcc, courseAI: prefs.courseAI === true, aiOcc, lang: prefs.lang, courses: (data?.courses || []).map(c => ({ id: c.id, code: c.code })) };
+        showAllOcc: prefs.showAllOcc, courseAI: prefs.courseAI === true, aiOcc, lang: prefs.lang, forums: current ? data.forums || {} : {}, courses: (data?.courses || []).map(c => ({ id: c.id, code: c.code })) };
     }
     if (message.type === 'PLANNER_SAVE') {
       let clean = core().sanitizePlannerData(message.data);
@@ -97,6 +115,7 @@
       if (!clean.fullAt && previous?.version === clean.version && sameAccount) {
         const fresh = new Set(clean.items.map(item => item.key));
         clean = { ...clean, fullAt: previous.fullAt || null, materials: previous.materials || [],
+          forums: Object.keys(clean.forums || {}).length ? clean.forums : previous.forums || {},
           items: [...clean.items, ...(previous.items || []).filter(item => item.key.startsWith('news:') && !fresh.has(item.key))],
           detectedOcc: { ...(previous.detectedOcc || {}), ...clean.detectedOcc } };
       }
@@ -199,9 +218,11 @@
     });
     chrome.runtime.onInstalled?.addListener(() => { schedule().catch(() => {}); });
     chrome.runtime.onStartup?.addListener(() => { schedule().catch(() => {}); });
-    chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: false }).catch?.(() => {});
+    // The toolbar button opens the planner side panel, which also holds the sync controls (Sync tab).
+    if (chrome.sidePanel?.setPanelBehavior) chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch?.(() => {});
+    else chrome.action?.onClicked?.addListener(() => { openPlanner(); });
   }
-  const api = { handle, schedule, refreshBadge, reminderText, defaults, install, KEYS: { DATA, PREFS, PLAN } };
+  const api = { handle, openSetup, schedule, refreshBadge, reminderText, defaults, install, KEYS: { DATA, PREFS, PLAN } };
   root.UmSpecPlannerWorker = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(globalThis);

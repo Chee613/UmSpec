@@ -108,3 +108,33 @@ footer a:hover { color: var(--brand-blue); text-decoration: underline; text-unde
 .planner-buttons .primary { background: var(--brand-blue); color: #ffffff; border-color: var(--brand-blue); font-weight: 650; }
 .planner-buttons .primary:hover { background: #203a98; border-color: #203a98; }
 .planner-buttons button[hidden] { display: none; }
+
+/* Framed in the planner's Sync tab: no own header or planner shortcut, and the page grows with its content. */
+/* One-click setup, shown until courses are chosen and Google is connected. */
+.setup-card { display: grid; gap: 8px; padding: 14px; border: 1px solid var(--brand-gold); border-radius: 10px; background: linear-gradient(135deg, #fff8e6, var(--bg-surface)); }
+.setup-card strong { font-size: 14px; line-height: 20px; font-weight: 650; }
+.setup-card .primary { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 46px; margin-top: 2px; background: var(--brand-blue); color: #ffffff; border-color: var(--brand-blue); font-size: 14px; font-weight: 650; }
+.setup-card .primary:hover:not(:disabled) { background: #203a98; border-color: #203a98; }
+.setup-card .primary .provider-icon { background: #ffffff; border-radius: 4px; padding: 1px; }
+:root[data-theme="dark"] .setup-card { background: linear-gradient(135deg, #2a2410, transparent); }
+:root[data-theme="dark"] .setup-card .primary { background: var(--brand-gold); border-color: var(--brand-gold); color: #0b1024; }
+.embedded, .embedded body { width: auto; overflow: visible; background: transparent; }
+.embedded .popup { min-height: 0; max-height: none; background: transparent; }
+.embedded .popup-header, .embedded .planner-entry, .embedded #btn-open-options-dashboard { display: none !important; }
+.embedded main { overflow: visible; padding: 16px 18px; }
+.embedded .main-tabs { padding: 0 18px; }
+.embedded .message-area { border-radius: 0 0 14px 14px; }
+.embedded footer { padding: 0 18px; }
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --brand-blue: #ffb100; --bg-surface: #121a36; --bg-muted: #182245; --bg-hover: #1b2752; --bg-selected: #1b2752;
+  --border: #33427a; --border-subtle: #232f57; --text: #e6eaf7; --text-secondary: #a5b0cf; --text-muted: #7380a6; --focus: #ffb100;
+}
+:root[data-theme="dark"] .destinations label:has(input:checked), :root[data-theme="dark"] .home-actions .primary { color: #0b1024; }
+:root[data-theme="dark"] .home-actions .primary:hover:not(:disabled) { background: #ffc94d; border-color: #ffc94d; }
+:root[data-theme="dark"] .selection-count { color: #0b1024; }
+:root[data-theme="dark"] #status-indicator { box-shadow: 0 0 0 5px #232f57; }
+:root[data-theme="dark"] #status-indicator.active { box-shadow: 0 0 0 5px #13281c; }
+:root[data-theme="dark"] .spectrum-status:has(#status-indicator.active) h2 { color: #3ccf7a; }
+:root[data-theme="dark"] .main-tabs button[aria-selected=true] { border-bottom-color: #ffb100; }
+:root[data-theme="dark"] .text-button:hover:not(:disabled) { color: #ffc94d; }

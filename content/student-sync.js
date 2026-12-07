@@ -26,13 +26,15 @@
       return { year: month.getUTCFullYear(), month: month.getUTCMonth() + 1 };
     });
   }
+  // Automatic Drive updates start after the first finished sync, even one that left a few files failed or in conflict.
+  const driveSyncedOnce = status => Boolean(status?.syncTimes?.drive?.lastSuccessfulSyncAt || status?.syncTimes?.drive?.lastCompletedSyncAt);
   function shouldRunFeature(feature, status, automatic, now = Date.now()) {
     const settings = status.settings || {};
     const job = feature === 'drive' ? status.job : feature === 'calendar' ? status.calendarJob : null;
     if (automatic && job?.scopeChanged) return false;
     const featureEnabled = feature === 'drive' ? settings.mode === 'drive' : feature === 'calendar' ? settings.calendarEnabled : settings.announcementScanning;
     if (automatic && job && !job.done && featureEnabled) return job.status === 'running';
-    if (automatic && feature === 'drive' && !status.syncTimes?.drive?.lastSuccessfulSyncAt) return false;
+    if (automatic && feature === 'drive' && !driveSyncedOnce(status)) return false;
     const enabled = feature === 'drive' ? settings.mode === 'drive' && (!automatic || settings.autoSync) :
       feature === 'calendar' ? settings.calendarEnabled : settings.announcementScanning;
     const attempted = status.syncTimes?.[feature]?.lastAttemptAt;
@@ -55,16 +57,21 @@
         for (const raw of day.events) {
           const courseId = String(raw.course?.id ?? raw.courseid ?? '');
           if (!selected.has(courseId)) continue;
-          const type = String(raw.eventtype || '').toLowerCase();
-          const deadline = ['assign', 'quiz'].includes(raw.modulename) && ['due', 'close'].includes(type);
-          if (!deadline && type !== 'course') continue;
+          const type = String(raw.eventtype || '').toLowerCase(), module = /^[a-z][a-z0-9_]{0,40}$/.test(raw.modulename || '') ? raw.modulename : '';
+          // Every activity's due or close date counts (Turnitin, lessons, workshops, not only assignments and quizzes).
+          // A quiz's opening time is kept too: for a timed test it is the date that matters, and some quizzes have no close.
+          // Lecturers' own course and group events (a test for one OCC) are kept; attendance sessions are classes, not dates.
+          const deadline = Boolean(module) && ['due', 'close'].includes(type);
+          const quizOpens = module === 'quiz' && type === 'open';
+          if (!deadline && !quizOpens && type !== 'course' && type !== 'group') continue;
           if (!positiveId(raw.id) || !Number.isInteger(raw.timestart) || !Number.isInteger(raw.timeduration) || raw.timeduration < 0) {
             throw fail('CALENDAR_UNAVAILABLE', 'An official calendar item has unsupported timestamps.');
           }
           // Spectrum offers an action ("Add submission", "Attempt quiz now") only while something is still to do, so its
           // absence means nothing is left to hand in. The line lets Google Calendar and the UM Spec bot tell a missed
           // deadline from a finished one.
-          const pending = Boolean(raw.action), quiz = raw.modulename === 'quiz';
+          // Only assignments and quizzes report that action reliably; other activities get no status line.
+          const pending = Boolean(raw.action), quiz = module === 'quiz', tracked = ['assign', 'quiz'].includes(module);
           // A deadline labelled for another OCC (in its title, or by the AI's reading of the course) is kept, but says so,
           // so Google Calendar and the UM Spec bot do not count it as the student's own work.
           let cmid = null;
@@ -72,14 +79,14 @@
           const forOcc = deadline && occ ? root.UmSpecPlannerCore?.parseOcc?.(plainText(raw.name)) || occ.ai(courseId, cmid) : null;
           const mine = forOcc ? occ.mine(courseId) : null;
           const other = Boolean(mine && forOcc && !forOcc.includes(mine));
-          const progress = !deadline ? '' : 'Spectrum: ' + (other ? 'for OCC ' + forOcc.join(', ') + ', not your OCC (' + mine + ')' :
-            pending ? (quiz ? 'not attempted yet' : 'not submitted yet') : (quiz ? 'nothing left to attempt' : 'nothing left to submit'));
+          const progress = !deadline ? '' : other ? 'Spectrum: for OCC ' + forOcc.join(', ') + ', not your OCC (' + mine + ')' : !tracked ? '' :
+            'Spectrum: ' + (pending ? (quiz ? 'not attempted yet' : 'not submitted yet') : (quiz ? 'nothing left to attempt' : 'nothing left to submit'));
           const title = plainText(raw.name), description = [plainText(raw.description), progress].filter(Boolean).join('\n');
           let sourceUrl = ORIGIN + '/calendar/view.php?view=event&id=' + raw.id;
           try {
             const activity = new URL(raw.url, ORIGIN);
             if (activity.origin === ORIGIN && !activity.username && !activity.password &&
-                /^\/mod\/(?:assign|quiz)\/view\.php$/.test(activity.pathname) && positiveId(activity.searchParams.get('id')) &&
+                module && activity.pathname === '/mod/' + module + '/view.php' && positiveId(activity.searchParams.get('id')) &&
                 ![...activity.searchParams.keys()].some(key => /sesskey|token|password|secret|authorization/i.test(key))) sourceUrl = activity.href;
           } catch {}
           const revision = await hash([String(raw.id), courseId, title, description, raw.timestart, raw.timeduration, raw.timemodified ?? null]);
@@ -137,6 +144,7 @@
   }
   // Lecturers add their own announcement forums ("Announcement from Dr. X", "Makluman OCC-3"), so the word may appear
   // anywhere in the name; discussion forums without it are not read.
+  const FORUM_THREADS_PER_PASS = 20;
   function announcementForum(name, value) {
     if (!/\b(?:announcements?|pengumuman|makluman|hebahan|news|notices?|berita)\b/i.test(String(name || '').trim())) return null;
     try {
@@ -202,7 +210,10 @@
     };
     return {
       courseId: String(courseId), forumId: verifiedForum, postId: String(postId), sourceUrl: url.href,
-      title: (container.querySelector('.subject,[data-region="post-subject"]')?.textContent || doc.querySelector('h1,h2')?.textContent || 'Announcement').trim(),
+      // The post's own subject. Moodle 4 puts it in an h3 inside the post; the page's h1 is only the forum's name
+      // ("Announcements"), which would title every reviewed date the same.
+      title: (container.querySelector('.subject,[data-region="post-subject"],[data-region-content="forum-post-core-subject"],h3')?.textContent ||
+        doc.querySelector('[role="main"] h2,h2')?.textContent || 'Announcement').replace(/\s+/g, ' ').trim(),
       text: clone.textContent,
       publishedAt: timestamp('.author time[datetime],[data-region="post-date"] time[datetime],time[datetime],[data-timestamp]'),
       modifiedAt: timestamp('.edited time[datetime],[data-region="post-edited"] time[datetime]'),
@@ -324,7 +335,7 @@
         let count = 0;
         for (const forumUrl of forums) {
           if (resume?.forumUrl && resume.forumUrl !== forumUrl) continue;
-          let listingUrl = safeForumPage(resume?.listingUrl || forumUrl, forumUrl, resume?.forumId), offset = resume?.threadOffset || 0;
+          let listingUrl = safeForumPage(resume?.listingUrl || forumUrl, forumUrl, resume?.forumId), offset = resume?.threadOffset || 0, perForum = 0;
           const pages = new Set();
           while (listingUrl) {
             current = { courseId, forumUrl, listingUrl, threadOffset: offset };
@@ -339,7 +350,10 @@
                 return positiveId(discussion) ? ORIGIN + '/mod/forum/discuss.php?d=' + discussion : null;
               } catch { return null; }
             }).filter(Boolean))];
-            for (let index = offset; index < threads.length; index++) {
+            // Forums list the newest threads first; older ones were read on earlier passes, so each pass reads the newest
+            // few of every course instead of every old post of the first courses.
+            const newest = Math.min(threads.length, FORUM_THREADS_PER_PASS - perForum);
+            for (let index = offset; index < newest; index++) {
               current.threadOffset = index;
               if (count >= 100 || posts.length >= 100) return { posts, complete: false, cursor: current, failures };
               const thread = await fetchPage(threads[index], signal);
@@ -353,7 +367,9 @@
               progress({ courseId, posts: posts.length });
               count++;
             }
-            const next = listing.querySelector('a[rel="next"],.paging a.next,.pagination .next:not(.disabled) a');
+            // A resume point saved deeper in the list (by an older version) counts as this forum done for the pass.
+            perForum = offset >= newest ? FORUM_THREADS_PER_PASS : perForum + newest - offset;
+            const next = perForum < FORUM_THREADS_PER_PASS && listing.querySelector('a[rel="next"],.paging a.next,.pagination .next:not(.disabled) a');
             listingUrl = next ? safeForumPage(new URL(next.getAttribute('href'), listingUrl).href, forumUrl, forumId) : null;
             offset = 0;
             resume = null;
@@ -364,16 +380,20 @@
         progress({ courseId, posts: posts.length, courseComplete: true });
       } catch (error) {
         signal?.throwIfAborted();
+        // A signed-out session ends the pass where it stopped, keeping the posts already read.
+        if (error?.code === 'LOGIN_REQUIRED') { failures.push({ courseId, message: error.message }); return { posts, complete: false, cursor: current, failures }; }
+        // One unreadable course is named and skipped; stopping here once kept every later course from being checked,
+        // because the next pass resumed at the same course and failed again.
         failures.push({ courseId, message: error.code ? error.message : 'Could not read this course announcement layout.' });
-        return { posts, complete: false, cursor: current, failures };
+        resume = null;
       }
     }
     if (unreadable.length) failures.push({ courseId: null, message: unreadable.length + ' announcement post(s) could not be read and were skipped: ' +
       unreadable.slice(0, 3).join(', ') + (unreadable.length > 3 ? ' and ' + (unreadable.length - 3) + ' more' : '') + '.' });
-    return { posts, complete: true, cursor: null, failures };
+    return { posts, complete: !failures.some(item => item.courseId), cursor: null, failures };
   }
   let status = null, contextReady = false, localZip = false, running = null, runningAutomatic = false, controller = null, notice = '';
-  let dateRunning = null, dateController = null, dateRunner = null, datesVisible = false, dateCalendarActive = false;
+  let dateRunning = null, dateController = null, dateRunner = null, datesVisible = false, dateCalendarActive = false, calendarTurn = null;
   let contextInvalidated = false, mutationObserver = null;
   const refreshMessage = 'UM Spec was updated. Refresh this Spectrum tab to continue.';
   const dateAnalysis = { active: false, stage: '', detail: '', progress: 0, error: '' };
@@ -461,20 +481,21 @@
       signal.throwIfAborted();
       if (status.bindingHash !== bindingHash) throw fail('ACCOUNT_CHANGED', 'Spectrum account changed. Dates were not sent to Calendar.');
       if (linked('calendar') && status.settings.calendarEnabled) {
-        // ponytail: reuse the serial Calendar writer after file sync; local discovery never waits for an export.
-        if (running) {
-          update('Dates ready · files still syncing…', 'Official dates will sync to Calendar after the file writer finishes.', 96);
+        // ponytail: one Calendar pass at a time. A sync's own Calendar pass finishes first; its Drive files never hold dates back.
+        if (calendarTurn) {
+          const turn = calendarTurn;
+          update('Dates ready · Calendar busy…', 'Official dates go to Calendar when the current Calendar pass finishes.', 96);
           await new Promise((resolve, reject) => {
             const stopped = () => reject(signal.reason);
             signal.addEventListener('abort', stopped, { once: true });
-            running.catch(() => {}).then(resolve).finally(() => signal.removeEventListener('abort', stopped));
+            turn.catch(() => {}).then(resolve).finally(() => signal.removeEventListener('abort', stopped));
             if (signal.aborted) stopped();
           });
         }
         signal.throwIfAborted();
         if (status.bindingHash !== bindingHash) throw fail('ACCOUNT_CHANGED', 'Spectrum account changed. Dates were not sent to Calendar.');
         if (!linked('calendar') || !status.settings.calendarEnabled) return status;
-        update('Syncing official dates…', 'Announcement suggestions stay in Review.', 98);
+        update('Syncing official dates…', 'Clear test dates go to Calendar; the rest wait in Review.', 98);
         dateCalendarActive = true;
         await runCalendar(false, signal, true);
         signal.throwIfAborted();
@@ -656,9 +677,9 @@
     // An unfinished sync a tab started earlier still resumes here, where its checkpoint belongs.
     const tabJob = status.job && !status.job.done && !status.job.background && status.job.status === 'running';
     const drive = automatic && !tabJob ? () => command({ type: 'BACKGROUND_DRIVE_SYNC' }) : () => runDrive(automatic, signal);
-    for (const [feature, run] of [['drive', drive], ['calendar', () => runCalendar(automatic, signal)], ['announcements', () => runAnnouncements(signal)]]) {
+    const runFeature = async (feature, run) => {
       const due = automatic ? dueInBackground(feature) : shouldRunFeature(feature, status, false);
-      if (signal.aborted || (dateRunning && feature !== 'drive') || !due) continue;
+      if (signal.aborted || (dateRunning && feature !== 'drive') || !due) return;
       try {
         // Start the cooldown first: a scan cut short by leaving the page must not restart on every visit.
         // The background Drive run records its own attempt.
@@ -666,10 +687,17 @@
         await run();
       }
       catch (error) {
-        if (error.name === 'AbortError' || signal.aborted) break;
-        errors.push(error.message);
+        if (error.name !== 'AbortError' && !signal.aborted) errors.push(error.message);
       }
-    }
+    };
+    // Calendar does not wait for Drive: a first Drive sync can take many minutes, and dates matter sooner. The worker
+    // takes their steps in turn. Announcements follow Calendar, since clear test dates from them are added to it.
+    calendarTurn = (async () => {
+      await runFeature('calendar', () => runCalendar(automatic, signal));
+      await runFeature('announcements', () => runAnnouncements(signal));
+    })();
+    try { await Promise.all([runFeature('drive', drive), calendarTurn]); }
+    finally { calendarTurn = null; }
     messageText(contextInvalidated ? refreshMessage : signal.aborted ? 'Sync paused. Reopen Spectrum or choose Sync now to continue.' : errors.length ? errors.join(' ') : automatic ? '' : 'Selected features are up to date.');
     return status;
   }
@@ -697,6 +725,27 @@
     analyseDates().catch(() => {});
     await syncNow();
     return true;
+  }
+  // Setup still needed: no chosen courses, or no Google connection to sync them to.
+  function needsSetup(value = status) {
+    return Boolean(value?.bindingHash && (!value.settings?.courseIds?.length || !value.account?.features?.length));
+  }
+  // One-click setup: keeps what the student already chose and fills in the rest (this semester's courses, a semester
+  // folder) and switches on every connected Google feature, so the first sync has nothing left to ask.
+  async function prepareSetup() {
+    await contextStatus();
+    const settings = status.settings || {}, patch = {};
+    if (!settings.courseIds?.length) {
+      const ids = await exporter().currentCourseIds();
+      if (!ids.length) throw fail('SELECT_COURSES', 'No current courses were found on Spectrum. Right-click the UM Spec logo to choose courses.');
+      patch.courseIds = ids.map(String);
+    }
+    if (!settings.archiveId) patch.archiveId = dep('UmSpecSync', '../shared/sync-core.js').defaultArchiveName();
+    if (linked('drive') && settings.mode !== 'drive') patch.mode = 'drive';
+    if (linked('calendar') && !settings.calendarEnabled) patch.calendarEnabled = true;
+    if (Object.keys(patch).length) await command({ type: 'SAVE_SETTINGS', bindingHash: status.bindingHash, settings: patch });
+    exporter().setSelectedCourses(status.settings.courseIds);
+    return status;
   }
   async function refreshPanel() {
     try { await contextStatus(); }
@@ -756,8 +805,13 @@
     previous.onclick = () => change(page - 1); next.onclick = () => change(page + 1);
     nav.append(previous, node('span', (page + 1) + ' / ' + Math.ceil(count / size)), next); parent.append(nav);
   }
+  // Soonest first, so tomorrow's test is not page 18 of a queue that starts with old notices; undated items go last.
+  function reviewOrder(list) {
+    const at = candidate => { const value = candidate.suggestedStart; return value ? Date.parse(value.length === 10 ? value + 'T00:00:00+08:00' : value) : Infinity; };
+    return [...list].sort((a, b) => at(a) - at(b));
+  }
   function renderReviews(modal) {
-    const candidates = status.candidates || [], events = status.events || [];
+    const candidates = reviewOrder(status.candidates || []), events = status.events || [];
     const officialReviews = (status.dateScan?.records || []).filter(item => item.status === 'needs_review');
     reviewPage = Math.min(reviewPage, Math.max(0, candidates.length - 1));
     const signature = JSON.stringify([reviewPage, candidates.map(c => [c.candidateId, c.sourceRevision, c.state]), events.map(e => [e.sourceKey, e.sourceRevision]), officialReviews.map(e => [e.sourceKey, e.sourceRevision]), linked('calendar'), status.settings.calendarEnabled]);
@@ -920,7 +974,7 @@
       setValue('[name="announcementScanning"]', settings.announcementScanning, true);
       setValue('[name="reminders"]', reminderValue);
     }
-    panel.querySelector('[name="autoSync"]').disabled = saving || !linked('drive') || !status.syncTimes?.drive?.lastSuccessfulSyncAt;
+    panel.querySelector('[name="autoSync"]').disabled = saving || !linked('drive') || !driveSyncedOnce(status);
     panel.querySelector('[data-auto-hint]').hidden = !panel.querySelector('[name="autoSync"]').disabled;
     panel.querySelector('[name="calendarEnabled"]').disabled = saving || !linked('calendar');
     panel.querySelector('[data-sync-account]').textContent = status.account ? status.account.email : 'Connect Google from the UM Spec icon in Chrome’s toolbar.';
@@ -1003,9 +1057,9 @@
       <section id="umspec-settings-calendar" data-settings-view="calendar" role="tabpanel" hidden>
         <h3 class="umspec-provider-heading"><img src="${runtimeIcon('icons/google-calendar.svg')}" alt="" width="28" height="28">Calendar preferences</h3>
         <label class="umspec-setting-row"><span><strong>Sync official dates</strong><small>Use your dedicated UM Spec calendar.</small></span><span class="umspec-switch"><input type="checkbox" name="calendarEnabled"><span class="umspec-slider" aria-hidden="true"></span></span></label>
-        <label class="umspec-setting-row"><span><strong>Check announcement dates</strong><small>Review suggestions in Dates before adding.</small></span><span class="umspec-switch"><input type="checkbox" name="announcementScanning"><span class="umspec-slider" aria-hidden="true"></span></span></label>
+        <label class="umspec-setting-row"><span><strong>Check announcement dates</strong><small>Clear test and exam dates are added; check the rest in Dates.</small></span><span class="umspec-switch"><input type="checkbox" name="announcementScanning"><span class="umspec-slider" aria-hidden="true"></span></span></label>
         <div class="umspec-sync-fields"><label>Remind me<select name="reminders"><option value="1440,60">1 day and 1 hour before</option><option value="1440">1 day before</option><option value="60">1 hour before</option><option value="">No reminders</option></select></label></div>
-        <p class="umspec-helper">Use Dates → Analyse dates to check selected courses. Announcement suggestions need review before saving to Calendar.</p>
+        <p class="umspec-helper">Use Dates → Analyse dates to check selected courses. Clear test and exam dates are added to Calendar; other announcement dates wait in Review.</p>
       </section>
       <section id="umspec-settings-about" data-settings-view="about" role="tabpanel" hidden><h3>Account & extras</h3><p data-sync-account></p>
         <div class="umspec-cleanup" data-cleanup><h4>Drive clean-up</h4><p class="umspec-helper" data-cleanup-text>Find extra copies of files UM Spec uploaded more than once. Files you added yourself are never touched.</p><ul data-cleanup-list hidden></ul><div class="umspec-sync-actions"><button type="button" data-cleanup-find>Find duplicates</button><button type="button" data-cleanup-apply hidden>Move to Drive trash</button></div></div></section>
@@ -1031,7 +1085,7 @@
     dates.innerHTML = `<div class="umspec-dates-heading"><h3>Your dates</h3><button type="button" data-sync-now>Analyse dates</button></div>
       <p class="umspec-dates-summary" data-dates-summary></p>
       <p class="umspec-calendar-feedback" data-calendar-feedback></p>
-      <section class="umspec-date-analysis" data-date-analysis hidden aria-label="Date analysis"><div class="umspec-analysis-titlebar"><strong>DATE SCANNER.EXE</strong><span>UM SPEC</span></div><div class="umspec-analysis-body"><div class="umspec-analysis-copy"><strong data-date-stage role="status">Reading official dates…</strong><button type="button" data-date-stop>Stop</button></div><p data-date-detail></p><canvas id="umspec-date-runner-canvas" width="640" height="90" aria-label="Dino running past cactus while dates are checked"></canvas><span data-date-score hidden></span><div class="umspec-analysis-meter" role="progressbar" aria-label="Date analysis progress" aria-valuemin="0" aria-valuemax="100"><span data-date-meter></span></div><p class="umspec-analysis-caption">Runs locally while your files export. Announcement dates stay in Review.</p></div></section>
+      <section class="umspec-date-analysis" data-date-analysis hidden aria-label="Date analysis"><div class="umspec-analysis-titlebar"><strong>DATE SCANNER.EXE</strong><span>UM SPEC</span></div><div class="umspec-analysis-body"><div class="umspec-analysis-copy"><strong data-date-stage role="status">Reading official dates…</strong><button type="button" data-date-stop>Stop</button></div><p data-date-detail></p><canvas id="umspec-date-runner-canvas" width="640" height="90" aria-label="Dino running past cactus while dates are checked"></canvas><span data-date-score hidden></span><div class="umspec-analysis-meter" role="progressbar" aria-label="Date analysis progress" aria-valuemin="0" aria-valuemax="100"><span data-date-meter></span></div><p class="umspec-analysis-caption">Runs locally while your files export. Clear test and exam dates go to Calendar; the rest wait in Review.</p></div></section>
       <nav class="umspec-subtabs" role="tablist" aria-label="Dates"><button type="button" role="tab" data-dates-tab="upcoming" aria-controls="umspec-dates-upcoming">Upcoming</button><button type="button" role="tab" data-dates-tab="review" aria-controls="umspec-dates-review">Review<span data-review-count></span></button><button type="button" role="tab" data-dates-tab="recent" aria-controls="umspec-dates-recent">Recent</button></nav>
       <section id="umspec-dates-upcoming" data-dates-view="upcoming" role="tabpanel" data-sync-upcoming></section><section id="umspec-dates-review" data-dates-view="review" role="tabpanel" data-sync-reviews hidden></section><section id="umspec-dates-recent" data-dates-view="recent" role="tabpanel" data-sync-changes hidden></section>`;
     wireTabs(dates, 'dates');
@@ -1090,6 +1144,7 @@
   const api = { safeSpectrumUrl, calendarMonths, shouldRunFeature, adaptCalendarResponse, makeReviewFields,
     askOcc, announcementForum, safeForumPage, discoverOfficialEvents, discoverAnnouncements, refreshPost, exportOrSync, syncNow, refreshPanel,
     analyseDates, stopDateAnalysis, dateRecords, onTabChange,
+    lastMessage: () => notice, lastStatus: () => status, needsSetup, prepareSetup,
     savedCourseIds: () => contextReady && status?.settings?.courseIds?.length ? [...status.settings.courseIds] : null };
   root.UmSpecStudentSync = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

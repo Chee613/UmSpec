@@ -2067,3 +2067,17 @@ html:has(#umspec-modal-overlay.umspec-active) { overflow: hidden; }
   .umspec-pager button { min-height: 34px; padding: 6px 16px; }
   .umspec-modal-footer { padding-top: 10px; padding-bottom: 10px; min-height: 66px; }
 }
+
+/* Floating sync button: the UM Spec logo spins while syncing; a short status note appears beside it. */
+#umspec-trigger-btn.umspec-syncing { cursor: progress; }
+#umspec-trigger-btn.umspec-syncing .umspec-icon svg { animation: umspec-trigger-spin 1s linear infinite; }
+@keyframes umspec-trigger-spin { to { transform: rotate(360deg); } }
+#umspec-trigger-toast {
+  position: fixed; z-index: 999999; max-width: 280px; padding: 9px 12px; border-radius: 10px;
+  background: #121212; color: #ffffff; border: 1px solid rgba(255, 255, 255, 0.15); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25);
+  font: 500 12.5px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+#umspec-trigger-toast[hidden] { display: none; }
+#umspec-trigger-toast.umspec-toast-ok { border-color: rgba(60, 207, 122, 0.6); }
+#umspec-trigger-toast.umspec-toast-error { border-color: rgba(255, 107, 109, 0.7); }
+@media (prefers-reduced-motion: reduce) { #umspec-trigger-btn.umspec-syncing .umspec-icon svg { animation: none; } }

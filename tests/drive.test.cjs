@@ -553,3 +553,13 @@ test('a Links Doc keeps only links for the student\'s OCC and links meant for ev
   await complete(drive, { id: 'all', bindingHash: 'binding', binding: { ...binding, settings }, materials });
   assert.match(doc(), /Google Meet \(OCC 1\)/, 'choosing every OCC in the planner shows every link');
 });
+
+test('one-click setup names the semester folder from UM terms in Malaysia time', () => {
+  const at = iso => core.defaultArchiveName(new Date(iso));
+  assert.equal(at('2026-12-07T04:00:00Z'), '2026-2027 Semester 1');
+  assert.equal(at('2027-02-20T04:00:00Z'), '2026-2027 Semester 1');
+  assert.equal(at('2027-03-01T04:00:00Z'), '2026-2027 Semester 2');
+  assert.equal(at('2027-08-15T04:00:00Z'), '2026-2027 Special Semester');
+  assert.equal(at('2026-09-30T17:00:00Z'), '2026-2027 Semester 1', 'already 1 October in Malaysia');
+  assert.doesNotMatch(at('2026-12-07T04:00:00Z'), /[/\\]/, 'Drive folder names saved as settings cannot contain slashes');
+});

@@ -52,14 +52,15 @@
 
 After updating the extension files, click **Reload** on UmSpec in the browser’s Extensions page, then refresh your SPeCTRUM tab. Existing tabs keep the previous injected UI until refreshed.
 
-If `Extension context invalidated` appears during a reload, close **all** Spectrum tabs, reload UM Spec, clear its old error entries, and open Spectrum again. This retires older injected scripts in every tab. Version **2.1.0** is the current release; its popup and options page show the same version.
+If `Extension context invalidated` appears during a reload, close **all** Spectrum tabs, reload UM Spec, clear its old error entries, and open Spectrum again. This retires older injected scripts in every tab. Version **2.2.0** is the current release; its popup and options page show the same version.
 
 ---
 
 ## 📖 How to Use
 
 1. Log into **[SPeCTRUM UM](https://spectrum.um.edu.my)**.
-2. Click the floating **`[ ⚡ 1-Click Smart Export ]`** button in the bottom-right corner.
+   * **First time:** click the round UM Spec logo in the bottom-right corner. The UM Spec side panel opens at **Set up and sync**; one click there picks this semester's courses and a Drive folder (for example `2026-2027 Semester 1`), signs in to Google for Drive and Calendar on one screen, and runs the first sync. Change courses or the folder later from **Open courses** or Settings.
+2. Open **Open courses** from the UM Spec side panel's **Sync** tab, or right-click the round sync button in the bottom-right corner. A normal click on that button syncs straight away: it refreshes the planner (announcements, deadlines, materials) and runs your saved Drive and Calendar sync.
 3. The engine will:
    * Display your detected **Bachelor's Major** and **Academic Year**.
    * Display all your enrolled subjects.
@@ -79,7 +80,7 @@ If `Extension context invalidated` appears during a reload, close **all** Spectr
 
 ## Planner
 
-Open it from the toolbar popup (**Open planner** or the side-panel button), with **Alt+Shift+P**, or from the OCC bar on a course page. It refreshes from Spectrum while a Spectrum tab is open, at most every 30 minutes, or when you choose **Refresh**.
+Click the UM Spec toolbar icon to open it as a side panel beside Spectrum. It is the one place for everything: the planner views plus a **Sync** tab with the ZIP/Drive, Google account and Calendar controls. The pop-out button opens it in its own window; **Alt+Shift+P** or the OCC bar on a course page opens it as a full page. It refreshes from Spectrum while a Spectrum tab is open, at most every 30 minutes, or when you choose **Refresh**.
 
 | View | What it shows |
 | --- | --- |
@@ -87,6 +88,7 @@ Open it from the toolbar popup (**Open planner** or the side-panel button), with
 | List | Timeline by date with a Today marker, newest/oldest order and a per-course sidebar |
 | Timetable | Weekly class grid built from attendance sessions, a live "now" line, and CSV, calendar (.ics), PNG and print/PDF export |
 | Materials | Every course's files by section with type filters, search, in-page PDF/image/video preview, "In Drive" badges and ZIP course packs |
+| Sync | Drive and Calendar status, ZIP or Drive saving, Google connection, Calendar and file preferences, and **All settings ↗** for the full options page |
 | Settings | OCC per course (detected automatically from your groups or attended classes), reminders, English/Bahasa Melayu/中文 and light/dark theme |
 
 Deadlines show **Overdue**, **To do** or **Submitted** from Spectrum's own outstanding-action list. Attendance shows **Check-in open**, **Present** or **Absent**; the check-in button opens Spectrum so you mark it yourself. UM Spec never submits attendance automatically.
@@ -101,11 +103,11 @@ The parsers follow standard Moodle attendance, calendar and forum layouts and ar
 | --- | --- |
 | ZIP | Existing one-click offline snapshot; no Google account required |
 | Google Drive | Organised semester/course folders, changed-file updates, pause/resume and conflicts instead of overwriting student edits |
-| Google Calendar | Dedicated calendar for official dates and reviewed announcements, stable event IDs and configurable reminders |
-| Announcements | Local English/Malay date extraction, source evidence, meeting links and a review queue |
+| Google Calendar | Dedicated calendar for official dates, clear test dates and reviewed announcements, stable event IDs and configurable reminders |
+| Announcements | Local English/Malay date extraction, source evidence, meeting links and a review queue (soonest first); clear test and exam dates are added automatically |
 | Daily use | Remembered courses, a seven-day upcoming panel and recent changes |
 
-The popup has Home and Settings tabs. The course dialog separates Courses, Dates and Settings, with paged lists that fit the window. Download videos, automatic Drive updates, official date sync, announcement checks and proforma AI analysis default on for new preferences; saved choices are preserved. Turn off **Settings → Files → Download videos** to save video links; hosted recordings and Drive files over 50 MiB remain linked. Google features require connection, and proforma AI requires its first-use disclosure.
+The **Sync** tab has Home and Settings sections. The course dialog separates Courses, Dates and Settings, with paged lists that fit the window. Download videos, automatic Drive updates, official date sync, announcement checks and proforma AI analysis default on for new preferences; saved choices are preserved. Turn off **Settings → Files → Download videos** to save video links; hosted recordings and Drive files over 50 MiB remain linked. Google features require connection, and proforma AI requires its first-use disclosure.
 
 ZIP exports show the interactive Chrome Dino Runner with jump controls, cancellation/retry, and a completion screen. After exporting, use **Back to courses** to return to selection. The popup waits for Spectrum account verification before enabling settings; **Open courses** remains available during loading.
 
@@ -113,9 +115,9 @@ ZIP exports show the interactive Chrome Dino Runner with jump controls, cancella
 
 1. Reload the extension and refresh Spectrum after updating.
 2. Open Courses, select courses, then set the semester folder under Settings → Files.
-3. Choose ZIP, or connect Drive from the popup and run a manual sync.
+3. Choose ZIP, or connect Drive from the **Sync** tab and run a manual sync. **Set up and sync** in the Sync tab does steps 2, 3 and the Calendar connection in one click.
 4. After a successful Drive pass, automatic updates check on Spectrum visits unless you turn them off.
-5. Connect Calendar separately from Drive, then open Dates → Analyse dates. Official dates sync when enabled; announcement suggestions require review before saving.
+5. Connect Calendar separately from Drive, then open Dates → Analyse dates. Official dates sync when enabled. A test or exam announced with one written date and a start and end time ("the test is on 8 December, 4:00 PM to 6:00 PM") is added to Calendar automatically, once per sitting even if several posts repeat it; every other announcement date waits in Dates → Review.
 
 Events appear in the separate **UM Spec** calendar under the connected Google account. If that calendar is hidden, UM Spec tells you how to turn it on. Each deadline shows Spectrum's submission status, and deadlines for another OCC are marked "not your OCC". Dates reports the saved count, pending reviews and sync errors; Settings → Calendar reports Calendar's own connection status.
 
@@ -134,6 +136,10 @@ It needs Drive and Calendar connected here first. **[Set up the UM Spec Bot →]
 Run **node --test tests/*.test.cjs** for the dependency-free regression suite. Build the extension with **python scripts/build_release_zip.py**; this includes the background/shared/setup files and excludes backend secrets and test fixtures.
 
 The suite includes actual bundled-JSZip export checks and simulated Google API recovery checks. It does not prove live OAuth or Spectrum deployment compatibility. See [implementation status](docs/IMPLEMENTATION_STATUS.md) for remaining release gates.
+
+## Credits
+
+Planner header photo: [Dewan Tunku Canselor at night](https://commons.wikimedia.org/wiki/File:Dewan_Tunku_Canselor_at_night.jpg) by PeaceSeekers, licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), via Wikimedia Commons. Resized and compressed for the extension.
 
 ## 📄 License
 

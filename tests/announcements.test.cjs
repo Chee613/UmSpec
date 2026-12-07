@@ -296,3 +296,32 @@ test('review validates dates, URLs and bounded text at the trust boundary', () =
     }).valid, false);
   }
 });
+
+test('a rescheduled test is a timed event, and "due to" is not a deadline', () => {
+  const [moved] = announcements.extractSuggestions(post({
+    title: 'Online Test Relocated: Tuesday, 8 December (4:00 PM – 6:00 PM) at DK1 & DK2, FSKTM',
+    text: 'Exam Hall 2 is closed due to a roof leak. The test will be relocated to DK1 and DK2 on 8 December, from 4:00 PM to 6:00 PM, as originally scheduled.',
+    publishedAt: '2026-11-27T10:00:00+08:00' }));
+  assert.equal(moved.kind, 'meeting');
+  assert.equal(moved.suggestedStart, '2026-12-08T16:00:00+08:00');
+  assert.equal(moved.suggestedEnd, '2026-12-08T18:00:00+08:00');
+  assert.equal(moved.reason, 'inferred_year');
+  const [venue] = announcements.extractSuggestions(post({ title: 'Lab moved', text: 'Due to venue unavailability, the lab on 9 December 2026 is cancelled.' }));
+  assert.notEqual(venue.kind, 'deadline');
+  assert.equal(announcements.extractSuggestions(post({ title: 'Quiz 2', text: 'Quiz 2 is due on 15 December 2026.' }))[0].kind, 'deadline');
+});
+
+test('a one-date post takes its time from a labelled Time line in its list of details', () => {
+  const text = 'Due to venue unavailability, the online test has been rescheduled to Tuesday, 8 December. Please take note of the updated details below:\n' +
+    'Venue: Exam Hall 2, Exam Building\n\nTime: 4:00 PM – 6:00 PM\n\nFormat: MCQ\n\nTopics Covered: Weeks 1–6';
+  const [test] = announcements.extractSuggestions(post({ title: 'Online Test Rescheduled: Tuesday 8 December at Exam Hall 2', text,
+    publishedAt: '2026-11-17T17:09:14+08:00' }));
+  assert.equal(test.kind, 'meeting');
+  assert.equal(test.suggestedStart, '2026-12-08T16:00:00+08:00');
+  assert.equal(test.suggestedEnd, '2026-12-08T18:00:00+08:00');
+  assert.equal(announcements.isClearExam(test), true);
+  // Two labelled times could belong to anything: the date waits in Review without a time.
+  const [unclear] = announcements.extractSuggestions(post({ title: 'Test', publishedAt: '2026-11-17T17:09:14+08:00',
+    text: 'The test is on 8 December.\nVenue: DK1\nTime: 4:00 PM – 6:00 PM\nBriefing\nTime: 2:00 PM' }));
+  assert.equal(unclear.precision, 'date');
+});

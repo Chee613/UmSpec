@@ -11,7 +11,7 @@
     <header class="popup-header">
       <span class="brand-mark"><svg class="brand-icon" viewBox="0 0 128 128" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M24 12h77q4 0 7 3l14 14q2 2 2 6v11q0 3-3 3H42l7 8h47q4 0 7 3l14 14q3 3 3 8v29q0 4-4 4H28q-4 0-7-3L8 99q-4-4-4-8v-8q0-3 4-3h77l-9-9H30q-4 0-7-3L10 55q-2-2-2-6V32q0-4 3-7l10-10q2-3 3-3Zm75 8v17h17L99 20Zm-3 45v16h16L96 65Z"/></svg></span>
       <div class="brand-copy"><p>Universiti Malaya</p><h1>UM Spec</h1></div>
-      <span class="version">v2.1.0</span>
+      <span class="version">v2.2.0</span>
     </header>
     <nav class="main-tabs" role="tablist" aria-label="Popup sections">
       <button id="tab-home" type="button" role="tab" data-tab-group="main" aria-selected="true" aria-controls="panel-home" tabindex="0">Home</button>
@@ -20,6 +20,11 @@
     <main>
       <section id="panel-home" class="home-panel" role="tabpanel" aria-labelledby="tab-home">
         <div class="spectrum-status"><span id="status-indicator" aria-hidden="true"></span><div><h2 id="status-title">Checking Spectrum…</h2><p id="status-desc">Finding your active tab.</p></div></div>
+        <div id="setup-card" class="setup-card" hidden>
+          <strong>Set up sync in one step</strong>
+          <p id="setup-desc" class="muted">Chooses this semester's courses and a Drive folder, connects Google Drive and Calendar, then runs your first sync.</p>
+          <button id="setup-sync" class="primary" type="button" data-control disabled><img class="provider-icon" src="../icons/google-drive.svg" width="18" height="18" alt=""><img class="provider-icon" src="../icons/google-calendar.svg" width="18" height="18" alt=""><span>Set up and sync</span></button>
+        </div>
         <fieldset id="sync-destination"><legend>Save course files to</legend><div class="destinations">
           <label><input id="destination-zip" type="radio" name="destination" value="zip" data-control disabled checked><span>ZIP file</span></label>
           <label><input id="destination-drive" type="radio" name="destination" value="drive" data-control disabled><img class="provider-icon" src="../icons/google-drive.svg" width="20" height="20" alt=""><span>Google Drive</span></label>

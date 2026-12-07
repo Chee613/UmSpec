@@ -80,3 +80,100 @@ test('a link address pasted as "Join: https://…" is repaired to the https addr
   assert.equal(repairLink('https://spectrum.um.edu.my/mod/url/view.php?id=1'), 'https://spectrum.um.edu.my/mod/url/view.php?id=1');
   assert.equal(repairLink('mailto:lecturer@um.edu.my'), 'mailto:lecturer@um.edu.my', 'nothing to repair stays as it was');
 });
+
+// Minimal stand-ins for parsed Spectrum pages: each answers only the selectors the section reader asks for.
+function fakeNode({ attrs = {}, id = '', one = {}, all = {} } = {}) {
+  return { id, getAttribute: name => attrs[name] ?? null, querySelector: selector => one[selector] ?? null,
+    querySelectorAll: selector => all[selector] ?? [] };
+}
+const SECTION_SELECTOR = 'li.section, [data-for="section"], .course-section';
+const CMLIST = '[data-for="cmlist"], ul.section, .activity';
+const link = href => fakeNode({ attrs: { href } });
+function sectionPage(sections, links) {
+  return fakeNode({ all: { [SECTION_SELECTOR]: sections, 'a[href*="section"]': links.map(link) } });
+}
+
+test('sections folded into links or shown one per page are read from their own pages, once each', async () => {
+  const scan = require('../shared/course-scan.js');
+  const ORIGIN = 'https://spectrum.um.edu.my';
+  const shown = fakeNode({ id: 'section-1', attrs: { 'data-id': '10' }, one: { [CMLIST]: {} } });
+  const folded = fakeNode({ id: 'section-2', attrs: { 'data-id': '11' } });
+  const course = sectionPage([shown, folded], [
+    ORIGIN + '/course/section.php?id=10', // already on the course page
+    ORIGIN + '/course/view.php?id=5&section=2', // flexsections "display as link"
+    ORIGIN + '/course/view.php?id=5&section=0', // the general section is always on the course page
+    ORIGIN + '/course/view.php?id=999&section=3' // another course
+  ]);
+  const pages = {
+    [ORIGIN + '/course/view.php?id=5&section=2']: sectionPage([fakeNode({ id: 'section-2', attrs: { 'data-id': '11' }, one: { [CMLIST]: {} } })],
+      [ORIGIN + '/course/view.php?id=5&section=4', ORIGIN + '/course/view.php?id=5&section=2', ORIGIN + '/course/section.php?id=10']),
+    [ORIGIN + '/course/view.php?id=5&section=4']: sectionPage([], [])
+  };
+  const loaded = [];
+  const docs = await scan.sectionDocs(course, 5, async url => { loaded.push(url); return pages[url]; });
+  assert.deepEqual(loaded, [ORIGIN + '/course/view.php?id=5&section=2', ORIGIN + '/course/view.php?id=5&section=4']);
+  assert.equal(docs.length, 2);
+});
+
+test('section pages load four at a time and are read in link order', async () => {
+  const scan = require('../shared/course-scan.js');
+  const ORIGIN = 'https://spectrum.um.edu.my';
+  const urls = [1, 2, 3, 4, 5, 6].map(n => ORIGIN + '/course/section.php?id=' + (30 + n));
+  const course = sectionPage([], urls);
+  let open = 0, most = 0;
+  const pages = new Map(urls.map(url => [url, sectionPage([], [])]));
+  const docs = await scan.sectionDocs(course, 5, async url => {
+    open++; most = Math.max(most, open);
+    await new Promise(resolve => setTimeout(resolve, url.endsWith('31') ? 20 : 1));
+    open--;
+    return pages.get(url);
+  });
+  assert.equal(most, 4);
+  assert.deepEqual(docs, urls.map(url => pages.get(url)));
+});
+
+test('an unreadable section is skipped, but a signed-out session stops the section read', async () => {
+  const scan = require('../shared/course-scan.js');
+  const ORIGIN = 'https://spectrum.um.edu.my';
+  const course = sectionPage([], [ORIGIN + '/course/section.php?id=21', ORIGIN + '/course/section.php?id=22']);
+  const docs = await scan.sectionDocs(course, 5, async url => {
+    if (url.endsWith('=21')) throw Object.assign(new Error('Spectrum page could not be read (403).'), { status: 403 });
+    return sectionPage([], []);
+  });
+  assert.equal(docs.length, 1);
+  await assert.rejects(scan.sectionDocs(course, 5, async () => { throw Object.assign(new Error('Sign in'), { code: 'LOGIN_REQUIRED' }); }), /Sign in/);
+});
+
+test('a text block keeps every Spectrum file, and past its first link only file and video hosts', () => {
+  const scan = require('../shared/course-scan.js');
+  const ORIGIN = 'https://spectrum.um.edu.my';
+  const anchors = [
+    ['https://chat.whatsapp.com/abc', 'OCC 1 WhatsApp'], // first link: kept as before
+    ['https://chat.whatsapp.com/def', 'OCC 2 WhatsApp'], // later class chat: left out
+    [ORIGIN + '/pluginfile.php/50/mod_label/intro/Week%201.pdf', 'Week 1 slides'],
+    [ORIGIN + '/pluginfile.php/50/mod_label/intro/Week%202.pdf', 'Click here'],
+    ['https://docs.google.com/presentation/d/x', 'Week 3 slides'],
+    [ORIGIN + '/mod/resource/view.php?id=77', 'Hidden notes'] // a file activity not listed on the page
+  ].map(([href, text]) => ({ textContent: text, getAttribute: name => name === 'href' ? href : null }));
+  const label = { classList: ['activity', 'modtype_label'], id: 'module-31', querySelector: () => null,
+    querySelectorAll: selector => selector === 'a[href]' ? anchors : [] };
+  const section = { querySelector: () => ({ innerText: 'Week 1' }), querySelectorAll: selector => selector === '.activity' ? [label] : [] };
+  const doc = { querySelector: () => null, querySelectorAll: selector => selector.includes('.course-content') ? [section] : [] };
+  const { items } = scan.parseCourseActivitiesFromHTML('', { id: 5 }, class { parseFromString() { return doc; } });
+  assert.deepEqual(items.map(item => [item.name, item.url, item.moduleId]), [
+    ['OCC 1 WhatsApp', 'https://chat.whatsapp.com/abc', '31'],
+    ['Week 1 slides', ORIGIN + '/pluginfile.php/50/mod_label/intro/Week%201.pdf', '31'],
+    ['Material', ORIGIN + '/pluginfile.php/50/mod_label/intro/Week%202.pdf', '31'],
+    ['Week 3 slides', 'https://docs.google.com/presentation/d/x', '31'],
+    ['Hidden notes', ORIGIN + '/mod/resource/view.php?id=77', '77']
+  ]);
+});
+
+test('a file attached to a section description keeps the section as its Drive identity', async () => {
+  const materials = require('../content/materials.js');
+  const described = await materials.describeMaterial({ id: 5, fullName: 'GIG1013', folderName: 'GIG1013' },
+    { name: 'Material', section: 'Bab 1', type: 'label', moduleId: 'section-481138', url: 'https://spectrum.um.edu.my/pluginfile.php/9/course/section/481138/Pengenalan.pdf' },
+    { url: 'https://spectrum.um.edu.my/pluginfile.php/9/course/section/481138/Pengenalan.pdf', name: 'Pengenalan.pdf', kind: 'binary' }, '');
+  assert.equal(described.moduleId, 'section-481138');
+  assert.equal(described.displayName, 'B01 Pengenalan.pdf');
+});

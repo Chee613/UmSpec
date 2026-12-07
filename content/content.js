@@ -1242,15 +1242,88 @@
     btn.innerHTML = `
       <span class="umspec-trigger-dot"></span>
       <span class="umspec-icon">${SPEC_STACK_ICON}</span>
-      <span class="umspec-trigger-label">SMART EXPORT</span>
+      <span class="umspec-trigger-label">SYNC NOW</span>
       <span class="umspec-badge">UMSPEC // OS</span>
     `;
-    btn.title = 'UM Spec: open the exporter. Drag to move; Shift+Arrow keys nudge it, Shift+Home returns it to the corner.';
-    btn.setAttribute('aria-label', 'Open UM Spec');
+    btn.title = 'UM Spec: sync now (planner, Drive and Calendar). Right-click to choose courses. Drag to move; Shift+Arrow keys nudge it, Shift+Home returns it to the corner.';
+    btn.setAttribute('aria-label', 'Sync UM Spec now');
     btn.setAttribute('aria-keyshortcuts', 'Shift+ArrowUp Shift+ArrowDown Shift+ArrowLeft Shift+ArrowRight Shift+Home');
-    btn.onclick = openModal;
+    btn.onclick = () => { quickSync(); };
+    // Right-click keeps a quick way to the course dialog; the extension's Sync tab has "Open courses" too.
+    btn.addEventListener('contextmenu', event => { event.preventDefault(); openModal(); });
     document.body.appendChild(btn);
     makeTriggerDraggable(btn);
+  }
+
+  // One click: refresh the planner (announcements, deadlines, materials) and run the saved Drive/Calendar sync.
+  // It never opens the course dialog. Before setup it opens the UM Spec side panel, whose Set up and sync button
+  // connects Google and then calls this with { setup: true } to fill in courses and folder and run the first sync.
+  let quickSyncing = null;
+  function quickSync({ setup = false } = {}) {
+    if (quickSyncing) return quickSyncing;
+    const btn = document.getElementById('umspec-trigger-btn');
+    const sync = globalThis.UmSpecStudentSync, planner = globalThis.UmSpecPlannerContent;
+    const done = (text, kind) => { showTriggerToast(text, kind); return { ok: kind === 'ok', text }; };
+    // Decided from the status loaded with the page, so the panel is asked for while Chrome still counts the click.
+    if (!setup && sync?.needsSetup?.(sync.lastStatus?.())) return openSetup();
+    quickSyncing = (async () => {
+      btn?.classList.add('umspec-syncing'); btn?.setAttribute('aria-busy', 'true');
+      showTriggerToast(setup ? 'Setting up UM Spec…' : 'Syncing…', 'busy');
+      let status = await sync?.refreshPanel?.().catch(() => null);
+      if (!status?.bindingHash) return done(sync?.lastMessage?.() || 'Sign in to Spectrum, then try again.', 'error');
+      if (setup) status = await sync.prepareSetup();
+      else if (sync.needsSetup?.(status)) return openSetup();
+      // One after the other: run together, the Drive pass's downloads held Spectrum's connections long enough
+      // for the planner's requests to time out.
+      showTriggerToast('Refreshing planner…', 'busy');
+      const [plan] = await Promise.allSettled([planner?.collect ? planner.collect({ full: true }) : null]);
+      showTriggerToast('Syncing Drive and Calendar…', 'busy');
+      const [run] = await Promise.allSettled([sync.syncNow()]);
+      const planError = plan.status === 'rejected' ? plan.reason : plan.value?.ok === false ? plan.value.error : null;
+      const runMessage = run.status === 'rejected' ? run.reason?.message : sync.lastMessage?.();
+      const failed = run.status === 'rejected' || Boolean(runMessage && !/up to date/i.test(runMessage));
+      const planText = !planError ? '' : planError.name === 'TimeoutError' || /timed out/i.test(planError.message || '') ?
+        'The planner could not refresh: Spectrum took too long to answer. Try again in a minute.' :
+        'The planner could not refresh: ' + (planError.message || 'unknown error.');
+      const text = failed ? [runMessage, planText].filter(Boolean).join(' ') :
+        planError ? 'Drive and Calendar are up to date. ' + planText : 'Synced. Planner, Drive and Calendar are up to date.';
+      return done(text, failed || planError ? 'error' : 'ok');
+    })().catch(error => done(error.message || 'Sync failed.', 'error')).finally(() => {
+      btn?.classList.remove('umspec-syncing'); btn?.removeAttribute('aria-busy'); quickSyncing = null;
+    });
+    return quickSyncing;
+  }
+  // Not set up yet: the side panel (or, when Chrome will not open it, a small window) shows Set up and sync.
+  async function openSetup() {
+    let result = null;
+    try { result = await globalThis.chrome.runtime.sendMessage({ type: 'PLANNER_OPEN_SETUP' }); } catch {}
+    const where = result?.data?.opened === 'window' ? 'window' : 'side panel';
+    const text = result?.ok ? 'Finish in the UM Spec ' + where + ': Set up and sync connects Google Drive and Calendar and runs your first sync.' :
+      "Click the UM Spec icon in Chrome's toolbar, then choose Set up and sync.";
+    showTriggerToast(text, result?.ok ? 'ok' : 'error');
+    return { ok: false, text };
+  }
+  let toastTimer = 0;
+  function showTriggerToast(text, kind) {
+    const btn = document.getElementById('umspec-trigger-btn');
+    if (!btn) return;
+    let toast = document.getElementById('umspec-trigger-toast');
+    if (!toast) {
+      toast = document.createElement('div');
+      toast.id = 'umspec-trigger-toast';
+      toast.setAttribute('role', 'status'); toast.setAttribute('aria-live', 'polite');
+      document.body.appendChild(toast);
+    }
+    toast.textContent = String(text || '').slice(0, 240);
+    toast.className = 'umspec-toast-' + kind;
+    // Placed beside the button wherever it was dragged: above it in the lower half, below it in the upper half.
+    const rect = btn.getBoundingClientRect(), width = document.documentElement.clientWidth, height = document.documentElement.clientHeight;
+    for (const side of ['left', 'right', 'top', 'bottom']) toast.style.removeProperty(side);
+    if (rect.left + rect.width / 2 > width / 2) toast.style.right = Math.max(8, width - rect.right) + 'px'; else toast.style.left = Math.max(8, rect.left) + 'px';
+    if (rect.top + rect.height / 2 > height / 2) toast.style.bottom = (height - rect.top + 8) + 'px'; else toast.style.top = (rect.bottom + 8) + 'px';
+    toast.hidden = false;
+    clearTimeout(toastTimer);
+    if (kind !== 'busy') toastTimer = setTimeout(() => { toast.hidden = true; }, kind === 'error' ? 9000 : 5000);
   }
 
   // Floating trigger position. It is anchored to the nearest viewport edges so it follows window resizes,
@@ -1880,9 +1953,11 @@
     }
 
     if (detectedCourses.length === 0) {
-      detectedCourses = await discoverCourses();
+      const early = prefetchedCourses && await prefetchedCourses;
+      detectedCourses = early?.length ? early : await discoverCourses();
       selectedCourseIds = new Set((globalThis.UmSpecStudentSync?.savedCourseIds?.() || detectedCourses.map(c => c.id)).map(Number));
     }
+    await applySavedCourseLists();
     if (!isExporting) {
       updateProfileUI();
       renderCoursesList();
@@ -1948,19 +2023,16 @@
   // Parse activities from course HTML (shared by drawer, pre-flight analysis, and export): see shared/course-scan.js.
   const parseCourseActivitiesFromHTML = (cHtml, course) => globalThis.UmSpecCourseScan.parseCourseActivitiesFromHTML(cHtml, course, DOMParser);
 
-  // Fetch and parse activities for a specific course
-  async function fetchAndParseCourseItems(courseId, signal) {
-    const course = detectedCourses.find(c => c.id === courseId);
-    const res = await fetchWithTimeout(
-      `https://spectrum.um.edu.my/course/view.php?id=${courseId}`,
-      { credentials: 'include', signal },
-      15000
-    );
-    if (!res.ok) throw new Error('Spectrum course request failed (' + res.status + ').');
-    const finalURL = new URL(res.url);
-    if (finalURL.origin !== 'https://spectrum.um.edu.my' || /\/login(?:[/.]|$)/i.test(finalURL.pathname)) throw new Error('Sign in to Spectrum again.');
-    const html = await res.text();
-    const { items, externalLinks } = parseCourseActivitiesFromHTML(html, course);
+  // Fetch and parse activities for a specific course, including sections shown on pages of their own.
+  async function fetchAndParseCourseItems(courseId, signal, course = detectedCourses.find(c => c.id === courseId)) {
+    const fetchHtml = async url => {
+      const res = await fetchWithTimeout(url, { credentials: 'include', signal }, 15000);
+      if (!res.ok) throw Object.assign(new Error('Spectrum course request failed (' + res.status + ').'), { status: res.status });
+      const finalURL = new URL(res.url);
+      if (finalURL.origin !== 'https://spectrum.um.edu.my' || /\/login(?:[/.]|$)/i.test(finalURL.pathname)) throw Object.assign(new Error('Sign in to Spectrum again.'), { code: 'LOGIN_REQUIRED' });
+      return res.text();
+    };
+    const { items, externalLinks } = await globalThis.UmSpecCourseScan.scanCourse(course || { id: courseId }, fetchHtml, DOMParser);
     return { items, externalLinks };
   }
 
@@ -2262,29 +2334,97 @@
     }
   }
 
-  // Background probe all detected courses for videos & item counts
-  async function backgroundScanAndProbeVideos() {
-    if (isProbingVideos || detectedCourses.length === 0) return;
-    isProbingVideos = true;
+  // File lists saved on an earlier visit by this Spectrum account (the worker keeps them). They are shown at once and
+  // read again in the background; an export always reads its courses again, so a saved list never decides what is saved.
+  let savedCourseLists = null;
+  const staleCourseIds = new Set();
+  function courseCacheMessage(message) {
+    let userId = null;
+    try { userId = syncUserId(document); } catch {}
+    if (!userId || !globalThis.chrome?.runtime?.sendMessage) return Promise.resolve(null);
+    return Promise.resolve().then(() => chrome.runtime.sendMessage({ ...message, userId })).then(res => res?.ok ? res.data : null, () => null);
+  }
+  async function applySavedCourseLists(courses = detectedCourses) {
+    savedCourseLists ||= await courseCacheMessage({ type: 'COURSE_CACHE_GET' }) || {};
+    for (const course of courses) {
+      const items = savedCourseLists[String(course.id)]?.items;
+      if (!Array.isArray(items) || courseItemsCache.has(course.id)) continue;
+      courseItemsCache.set(course.id, items);
+      if (!courseItemsSelected.has(course.id)) courseItemsSelected.set(course.id, new Set(items.map(it => it.url)));
+      staleCourseIds.add(course.id);
+    }
+  }
+  // Counting starts once Spectrum has loaded, so a new student's file counts are ready when the course list opens. It
+  // runs only when a course has no saved list or its list is over six hours old, so most visits send no extra requests.
+  // The course list is kept apart until the dialog opens, which then picks the student's saved course choice as usual.
+  const PREFETCH_AFTER_MS = 6 * 3600000;
+  let prefetchedCourses = null;
+  async function prefetchCourseLists() {
+    if (window.top !== window || prefetchedCourses || detectedCourses.length || !getSyncContext()) return;
+    prefetchedCourses = discoverCourses().catch(() => []);
+    const courses = await prefetchedCourses;
+    if (!courses.length) return;
+    await applySavedCourseLists(courses);
+    const now = Date.now();
+    if (courses.some(course => !(now - (savedCourseLists[String(course.id)]?.at || 0) < PREFETCH_AFTER_MS))) {
+      await backgroundScanAndProbeVideos(detectedCourses.length ? detectedCourses : courses);
+    }
+  }
+  function schedulePrefetch() {
+    const start = () => { prefetchCourseLists().catch(() => {}); };
+    setTimeout(() => { if (typeof requestIdleCallback === 'function') requestIdleCallback(start, { timeout: 5000 }); else start(); }, 1500);
+  }
 
-    for (const course of detectedCourses) {
-      if (!courseItemsCache.has(course.id)) {
+  // A course read again: files the student unticked stay out, and files added since the last list are included.
+  function mergeCourseItems(courseId, items) {
+    const old = courseItemsCache.get(courseId), selected = courseItemsSelected.get(courseId);
+    staleCourseIds.delete(courseId);
+    courseItemsCache.set(courseId, items);
+    if (!selected) courseItemsSelected.set(courseId, new Set(items.map(it => it.url)));
+    else if (old && selected.size) {
+      const known = new Set(old.map(it => it.url));
+      courseItemsSelected.set(courseId, new Set(items.filter(it => selected.has(it.url) || !known.has(it.url)).map(it => it.url)));
+    }
+  }
+  function refreshCourseItems(courseId, items) {
+    mergeCourseItems(courseId, items);
+    updateCourseRowPill(courseId);
+    if (inspectingCourseId === courseId) renderRightDrawerMaterials(courseId);
+  }
+  // The file choice handed to Drive sync: a file the course list has not shown yet counts as chosen.
+  function courseSelection(courseId) {
+    const selected = courseItemsSelected.get(courseId);
+    if (!selected) return null;
+    const shown = new Set((courseItemsCache.get(courseId) || []).map(it => it.url));
+    return { get size() { return selected.size; }, has: url => selected.has(url) || (selected.size > 0 && !shown.has(url)),
+      add: url => selected.add(url), delete: url => selected.delete(url) };
+  }
+
+  // Background probe all detected courses for videos & item counts: new courses first, then saved lists, three at a time.
+  async function backgroundScanAndProbeVideos(courses = detectedCourses) {
+    if (isProbingVideos || courses.length === 0) return;
+    isProbingVideos = true;
+    const queue = [...courses.filter(c => !courseItemsCache.has(c.id)), ...courses.filter(c => staleCourseIds.has(c.id))];
+    const scanned = {};
+    const next = async () => {
+      for (let course; (course = queue.shift());) {
         try {
           const parsed = await fetchAndParseCourseItems(course.id);
-          courseItemsCache.set(course.id, parsed.items);
-          if (!courseItemsSelected.has(course.id)) {
-            courseItemsSelected.set(course.id, new Set(parsed.items.map(it => it.url)));
-          }
-          updateCourseRowPill(course.id);
+          refreshCourseItems(course.id, parsed.items);
+          scanned[course.id] = { items: parsed.items };
           probeCourseVideos(parsed.items);
         } catch (e) {
-          // Ignore background pre-scan errors
+          // Ignore background pre-scan errors; a saved list stays until the next visit.
         }
       }
+    };
+    try {
+      await Promise.all([next(), next(), next()]);
+      if (Object.keys(scanned).length) await courseCacheMessage({ type: 'COURSE_CACHE_PUT', courses: scanned });
+      recalculateSelectedVideoBytes();
+    } finally {
+      isProbingVideos = false;
     }
-
-    recalculateSelectedVideoBytes();
-    isProbingVideos = false;
   }
 
   // Render Courses List (Pristine Custom Nothing Checkbox & Left Drawer Trigger)
@@ -2742,12 +2882,12 @@
       if (signal?.aborted) break;
 
       // Ensure we have items for this course
-      let items = courseItemsCache.get(course.id);
+      let items = staleCourseIds.has(course.id) ? null : courseItemsCache.get(course.id);
       if (!items) {
         try {
           const parsed = await fetchAndParseCourseItems(course.id);
           items = parsed.items;
-          courseItemsCache.set(course.id, items);
+          mergeCourseItems(course.id, items);
         } catch (e) {
           items = [];
         }
@@ -2954,18 +3094,9 @@ Output STRICTLY a JSON object with this exact structure:
       const course = coursesToAnalyze[i];
 
       try {
-        const cRes = await fetchWithTimeout(
-          `https://spectrum.um.edu.my/course/view.php?id=${course.id}`,
-          { credentials: 'include', signal },
-          15000
-        );
-        const cHtml = await cRes.text();
-        const { items, externalLinks } = parseCourseActivitiesFromHTML(cHtml, course);
+        const { items, externalLinks } = await fetchAndParseCourseItems(course.id, signal, course);
 
-        courseItemsCache.set(course.id, items);
-        if (!courseItemsSelected.has(course.id)) {
-          courseItemsSelected.set(course.id, new Set(items.map(it => it.url)));
-        }
+        mergeCourseItems(course.id, items);
 
         items.forEach(it => {
           if (it.isVideo && !it.isExternal) {
@@ -3225,18 +3356,14 @@ Output STRICTLY a JSON object with this exact structure:
           const cData = cachedData.get(course.id);
           itemsToDownload = [...(cData.itemsToDownload || [])];
           externalLinks = [...(cData.externalLinks || [])];
-        } else if (courseItemsCache.has(course.id)) {
+        } else if (courseItemsCache.has(course.id) && !staleCourseIds.has(course.id)) {
           itemsToDownload = [...(courseItemsCache.get(course.id) || [])];
         } else {
-          const cRes = await fetchWithTimeout(`https://spectrum.um.edu.my/course/view.php?id=${course.id}`, {
-            credentials: 'include',
-            signal: currentController.signal
-          }, 15000);
-          const cHtml = await cRes.text();
-          const parsed = parseCourseActivitiesFromHTML(cHtml, course);
+          // A list saved on an earlier visit is read again first, so new files are not missed.
+          const parsed = await fetchAndParseCourseItems(course.id, currentController.signal, course);
           itemsToDownload = parsed.items;
           externalLinks = parsed.externalLinks;
-          courseItemsCache.set(course.id, itemsToDownload);
+          mergeCourseItems(course.id, itemsToDownload);
         }
 
         // Apply granular file/video selections if customized by user
@@ -3559,7 +3686,26 @@ ${Array.from(discoveredCategories).map(c => `* **${c}**`).join('\n')}
       return detectedCourses;
     },
     selectedCourses: () => detectedCourses.filter(c => selectedCourseIds.has(c.id)),
-    selectedUrls: courseId => courseItemsSelected.get(Number(courseId)) || null,
+    // This semester's courses for one-click setup: Spectrum's own "in progress" list, or every course when it has none.
+    currentCourseIds: async () => {
+      const key = getSesskey();
+      if (key) {
+        try {
+          const response = await fetchWithTimeout('https://spectrum.um.edu.my/lib/ajax/service.php?sesskey=' + encodeURIComponent(key) +
+            '&info=core_course_get_enrolled_courses_by_timeline_classification', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify([{ index: 0, methodname: 'core_course_get_enrolled_courses_by_timeline_classification',
+              args: { classification: 'inprogress', limit: 0, offset: 0, sort: 'fullname' } }])
+          }, 25000);
+          const list = response.ok ? (await response.json())?.[0]?.data?.courses || [] : [];
+          const ids = list.filter(course => course.id > 1 && !course.hidden).map(course => course.id);
+          if (ids.length) return ids;
+        } catch {}
+      }
+      detectedCourses = await discoverCourses();
+      return detectedCourses.map(course => course.id);
+    },
+    selectedUrls: courseId => courseSelection(Number(courseId)),
     videoPolicy: () => videoDownloadPreference === 'include' ? 'include' : 'links',
     destination: () => destinationMode,
     applySettings(settings) {
@@ -3580,11 +3726,20 @@ ${Array.from(discoveredCategories).map(c => `* **${c}**`).join('\n')}
       return doc;
     }
   };
+  // "Set up and sync" in the extension's Sync tab: Google is connected there, then the rest happens in this tab.
+  try {
+    globalThis.chrome?.runtime?.onMessage?.addListener((message, sender, reply) => {
+      if (sender.id !== chrome.runtime.id || message?.type !== 'UMSPEC_QUICK_SETUP') return;
+      quickSync({ setup: true }).then(reply, error => reply({ ok: false, text: error.message }));
+      return true;
+    });
+  } catch {}
   // Inject UI on SPeCTRUM
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', injectTriggerButton);
+    document.addEventListener('DOMContentLoaded', () => { injectTriggerButton(); schedulePrefetch(); });
   } else {
     injectTriggerButton();
+    schedulePrefetch();
   }
 
 })();

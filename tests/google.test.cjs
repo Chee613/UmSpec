@@ -75,3 +75,16 @@ test('Google reporting email as its userinfo scope URL still connects Drive', as
   global.chrome.identity.getAuthToken = async () => ({ token: 'partial-token', grantedScopes: ['openid', 'email'] });
   await assert.rejects(google.connectGoogle('drive'), { code: 'SCOPE_REQUIRED' });
 });
+
+test('one-click setup asks Google for Drive and Calendar on one consent screen', async t => {
+  environment(t);
+  const asked = [];
+  global.chrome.identity.getAuthToken = async options => { asked.push(options); return { token: 'google-test-token' }; };
+  global.fetch = async () => Response.json({ sub: 'account', email: 'student@example.com' });
+  const account = await google.connectGoogle('all', true);
+  assert.equal(account.sub, 'account');
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0].interactive, true);
+  for (const scope of ['https://www.googleapis.com/auth/drive.file', 'https://www.googleapis.com/auth/calendar.app.created',
+    'https://www.googleapis.com/auth/calendar.calendarlist.readonly']) assert.ok(asked[0].scopes.includes(scope), scope);
+});

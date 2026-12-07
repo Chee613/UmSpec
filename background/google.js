@@ -5,6 +5,8 @@
     calendar: ['openid', 'email', 'https://www.googleapis.com/auth/calendar.app.created',
       'https://www.googleapis.com/auth/calendar.calendarlist.readonly']
   };
+  // One-click setup asks for Drive and Calendar on a single Google consent screen.
+  scopes.all = [...new Set([...scopes.drive, ...scopes.calendar])];
   const aliases = { email: 'https://www.googleapis.com/auth/userinfo.email' };
   const identities = new Map();
   let expectedSub = null;

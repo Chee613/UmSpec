@@ -33,7 +33,7 @@
       let userId = null;
       try { userId = root.UmSpecExporter?.getContext?.()?.userId || null; } catch {}
       meta ||= await send({ type: 'PLANNER_META' }).catch(() => null);
-      const data = await collector().collect({ sesskey: key, userId, full, knownOcc: knownOcc(meta) });
+      const data = await collector().collect({ sesskey: key, userId, full, knownOcc: knownOcc(meta), knownForums: meta?.forums || {} });
       return send({ type: 'PLANNER_SAVE', data });
     })().finally(() => { running = null; });
     return running;
@@ -172,6 +172,8 @@
     return meta;
   }
 
+  // The floating sync button refreshes the planner alongside Drive and Calendar.
+  root.UmSpecPlannerContent = { collect: options => collect(options) };
   chrome.runtime.onMessage.addListener((message, sender, reply) => {
     if (dead || sender.id !== chrome.runtime.id || message?.type !== 'UMSPEC_PLANNER_COLLECT') return;
     collect({ full: message.full !== false }).then(data => reply({ ok: true, data }), error => reply({ ok: false, error: { code: error.code || 'REQUEST_FAILED', message: String(error.message).slice(0, 240) } }));
@@ -200,7 +202,8 @@
     const tag = userId ? await core().accountTag(userId) : '';
     const otherAccount = Boolean(tag && meta?.userHash && meta.userHash !== tag);
     if (!meta || !sesskey() || (!otherAccount && meta.collectedAt && Date.now() - meta.collectedAt < STALE_MS) || !lockFree()) return;
-    const full = otherAccount || !meta.fullAt || Date.now() - meta.fullAt >= FULL_MS;
+    // Data saved before forums were remembered gets one full pass, so quick passes can read announcements after it.
+    const full = otherAccount || !meta.fullAt || Date.now() - meta.fullAt >= FULL_MS || !Object.keys(meta.forums || {}).length;
     try { await collect({ full, meta }); if (courseId) await refreshOcc(); } catch {} finally { release(); }
   };
   const later = () => setTimeout(() => { refresh().catch(() => {}); }, 3000);

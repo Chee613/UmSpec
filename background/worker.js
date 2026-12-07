@@ -27,7 +27,15 @@ if (typeof importScripts === 'function') {
     state.savedJobs ||= { drive: {}, calendar: {} };
     state.savedJobs.drive ||= {};
     state.savedJobs.calendar ||= {};
-    for (const binding of Object.values(state.bindings)) binding.settings = { ...defaults(), ...binding.settings };
+    for (const binding of Object.values(state.bindings)) {
+      binding.settings = { ...defaults(), ...binding.settings };
+      // Students whose first Drive sync finished with a failed file or a conflict under the old rule had automatic updates
+      // locked; their finished job counts as that first sync.
+      const finished = [state.savedJobs.drive[binding.hash], state.activeJob].find(job => job?.bindingHash === binding.hash && job.done && !job.background);
+      if (finished && binding.syncTimes?.drive && !binding.syncTimes.drive.lastSuccessfulSyncAt && !binding.syncTimes.drive.lastCompletedSyncAt) {
+        binding.syncTimes.drive.lastCompletedSyncAt = finished.heartbeat || Date.now();
+      }
+    }
     return state;
   }
   async function save(state) { await chrome.storage.local.set({ umspecState: state }); }
@@ -197,6 +205,34 @@ if (typeof importScripts === 'function') {
     }
     state.recentChanges = state.recentChanges.filter(c => now - c.at < 30 * 86400000).slice(0, 100);
   }
+  // Clear test and exam dates (one written date, a start and an end time) go straight to Calendar after a scan; the
+  // post was read moments ago, so its revision is current. Anything unclear, or a Calendar refusal, stays in Review.
+  async function autoAddExams(state, binding, tabId) {
+    if (!binding.settings.calendarEnabled || !binding.calendarId) return;
+    const clear = Object.values(binding.candidates).filter(c => ['pending', 'stale'].includes(c.state) && announcements().isClearExam(c));
+    if (!clear.length) return;
+    try { await authorise(state, tabId, binding, 'calendar'); } catch { return; }
+    const accept = candidate => Object.assign(candidate, { state: 'accepted', acceptedRevision: candidate.sourceRevision, evidence: '', autoAdded: true });
+    for (const candidate of clear) {
+      const review = announcements().validateReview(candidate, { reviewedRevision: candidate.sourceRevision });
+      if (!review.valid) continue;
+      const event = { ...review.event, reminderMinutes: binding.settings.reminderMinutes };
+      // A reschedule and a later room change for the same sitting make one entry, not two.
+      const same = Object.values(binding.events || {}).find(other => other.sourceType === 'announcement' && other.sourceKey !== event.sourceKey &&
+        other.courseId === event.courseId && Date.parse(other.start) === Date.parse(event.start) && Date.parse(other.end) === Date.parse(event.end));
+      if (same) { accept(candidate); continue; }
+      try {
+        const result = await dep('UmSpecCalendar', './calendar.js').syncEvent(binding, event, () => save(state));
+        if (!['create', 'update', 'skip'].includes(result.action)) continue;
+        accept(candidate);
+        binding.events[event.sourceKey] = event;
+        addChanges(state, binding, [{ ...result, feature: 'announcements', title: event.title, reason: 'Added to Calendar from an announcement' }]);
+      } catch (failure) {
+        // An account or connection problem would fail every later date the same way.
+        if (['ACCOUNT_CHANGED', 'RECONNECT_REQUIRED', 'SCOPE_REQUIRED', 'CONFIG_REQUIRED', 'CALENDAR_UNAVAILABLE'].includes(failure?.code) || failure?.status === 401) break;
+      }
+    }
+  }
   async function queueAnnouncementPosts(state, binding, posts, courseIds) {
     if (!Array.isArray(posts) || posts.length > 100) throw error('CAPACITY', 'Read announcements in smaller batches.');
     const now = Date.now();
@@ -340,8 +376,9 @@ if (typeof importScripts === 'function') {
         events: local ? structuredClone(binding.events || {}) : {}, dateScan: local ? structuredClone(binding.dateScan || null) : null,
         calendarEvents: {}, driveRootId: null, calendarId: null
       };
-      connected.features = [...new Set([...(connected.features || []), message.feature])];
-      if (message.feature === 'drive') connected.settings.mode = 'drive';
+      const granted = message.feature === 'all' ? ['drive', 'calendar'] : [message.feature];
+      connected.features = [...new Set([...(connected.features || []), ...granted])];
+      if (granted.includes('drive')) connected.settings.mode = 'drive';
       state.bindings[hash] = connected;
       if (binding.hash === 'default_student_binding') delete state.bindings['default_student_binding'];
       state.google = account;
@@ -516,6 +553,8 @@ if (typeof importScripts === 'function') {
           job.done = true;
           job.status = 'complete';
           if (job.complete && !job.results.some(r => ['review', 'restore'].includes(r.action))) binding.syncTimes.calendar.lastSuccessfulSyncAt = Date.now();
+          // A first sync creates the calendar after announcements were read, so clear test dates waiting in Review go in now.
+          await autoAddExams(state, binding, tabId);
         }
       } catch (e) { job.status = 'paused'; job.error = { code: e.code || 'CALENDAR_FAILED', message: String(e.message).slice(0, 180) }; }
       finally { await save(state); }
@@ -541,6 +580,8 @@ if (typeof importScripts === 'function') {
       if (records.size > 5000) throw error('CAPACITY', 'Too many dates in one scan.');
       await liveContext(state, tabId, binding);
       await queueAnnouncementPosts(state, binding, message.posts, courseIds);
+      // The Dates tab's scan reads the same posts as a sync, so a clear test date goes to Calendar from here too.
+      await autoAddExams(state, binding, tabId);
       binding.dateScan = { courseIds, records: structuredClone([...records.values()]), completedAt: Date.now(),
         complete: message.complete, announcementCursor: structuredClone(cursor),
         failures: failures.map(item => ({ message: item.message, ...(item.courseId != null ? { courseId: String(item.courseId) } : {}) })) };
@@ -553,6 +594,7 @@ if (typeof importScripts === 'function') {
       if (!binding.settings.announcementScanning) throw error('DISABLED', 'Enable announcement scanning first.');
       await liveContext(state, tabId, binding);
       await queueAnnouncementPosts(state, binding, message.posts, binding.settings.courseIds);
+      await autoAddExams(state, binding, tabId);
       binding.syncTimes.announcements = { ...binding.syncTimes.announcements, lastAttemptAt: Date.now() };
       if (message.complete === true) binding.syncTimes.announcements.lastSuccessfulSyncAt = Date.now();
       binding.announcementCursor = message.cursor || null;
@@ -618,6 +660,9 @@ if (typeof importScripts === 'function') {
         state.activeJob.status = 'complete';
         const summary = core().summariseResults(state.activeJob.results);
         if (!summary.failed && !summary.conflicts) binding.syncTimes.drive.lastSuccessfulSyncAt = Date.now();
+        // A finished pass with a few failed files or edited-in-Drive conflicts still unlocks automatic updates; requiring
+        // a perfect first pass left automatic sync off for good after one broken lecturer link.
+        binding.syncTimes.drive.lastCompletedSyncAt = Date.now();
       }
     } catch (e) {
       // Keep whatever this call already settled; pause on the item that failed.
@@ -667,7 +712,7 @@ if (typeof importScripts === 'function') {
   function backgroundDue(binding, now = Date.now()) {
     const settings = binding.settings, times = binding.syncTimes?.drive || {};
     return Boolean(settings.mode === 'drive' && settings.autoSync && settings.archiveId && settings.courseIds.length &&
-      binding.features?.includes('drive') && times.lastSuccessfulSyncAt && now - (times.lastAttemptAt || 0) >= 15 * 60000);
+      binding.features?.includes('drive') && (times.lastSuccessfulSyncAt || times.lastCompletedSyncAt) && now - (times.lastAttemptAt || 0) >= 15 * 60000);
   }
   // Course names and Drive folder names come from the last Drive job, so files land in the same folders as before.
   async function backgroundCourses(state, binding) {
@@ -683,7 +728,9 @@ if (typeof importScripts === 'function') {
     return binding.settings.courseIds.map(id => {
       if (known.has(String(id))) return known.get(String(id));
       const course = planner?.courses?.find(item => item.id === String(id));
-      return course ? { id: Number(id), fullName: course.fullName, shortName: course.shortName, folderName: scan.formatCourseFolder(course.fullName, course.shortName) } : null;
+      // A course chosen since the last sync that the planner does not list yet is named from its own page during the scan.
+      return course ? { id: Number(id), fullName: course.fullName, shortName: course.shortName, folderName: scan.formatCourseFolder(course.fullName, course.shortName) }
+        : { id: Number(id), fullName: '', shortName: '', folderName: '' };
     });
   }
   function startBackgroundSync(bindingHash, options = {}) {
@@ -720,7 +767,6 @@ if (typeof importScripts === 'function') {
         const state = await readState(), binding = state.bindings[bindingHash];
         await authoriseBackground(binding);
         const courses = await backgroundCourses(state, binding);
-        if (courses.some(course => !course)) throw error('PARTIAL_SCAN', 'Some selected courses are not known yet. Open Courses in UM Spec once.');
         const scanned = await offscreen('SCAN', { courses, videoPolicy: binding.settings.videoPolicy });
         jobId = await exclusive(async () => {
           const state = await readState(), binding = state.bindings[bindingHash];
@@ -765,7 +811,37 @@ if (typeof importScripts === 'function') {
     else await chrome.alarms?.clear(BG_ALARM);
   }
 
+  // Each course's last file list, per Spectrum account, so the course list shows counts at once on the next visit.
+  // The page refreshes them in the background, and an export always reads the courses again.
+  const COURSE_CACHE_KEY = 'umspecCourseScan', COURSE_CACHE_DAYS = 120;
+  let courseCacheQueue = Promise.resolve();
+  function courseCache(message, sender) {
+    const run = courseCacheQueue.then(async () => {
+      if (senderKind(sender) !== 'content') throw error('FORBIDDEN', 'Only Spectrum pages keep course scans.');
+      const userId = String(message.userId || '');
+      if (!/^[1-9]\d*$/.test(userId)) throw error('INVALID_MESSAGE', 'A Spectrum user is required.');
+      const all = (await chrome.storage.local.get(COURSE_CACHE_KEY))[COURSE_CACHE_KEY] || {};
+      if (message.type === 'COURSE_CACHE_GET') return all[userId]?.courses || {};
+      // Each save is later than every earlier one, so the latest account wins even within one millisecond.
+      const now = Math.max(Date.now(), ...Object.values(all).map(entry => (Number(entry?.at) || 0) + 1)), courses = { ...(all[userId]?.courses || {}) };
+      for (const [id, entry] of Object.entries(message.courses || {})) {
+        if (/^[1-9]\d*$/.test(id) && Array.isArray(entry?.items)) courses[id] = { at: now, items: JSON.parse(JSON.stringify(entry.items.slice(0, 3000))) };
+      }
+      for (const [id, entry] of Object.entries(courses)) if (!(now - entry.at < COURSE_CACHE_DAYS * 864e5)) delete courses[id];
+      // Only the three accounts used most recently on this Chrome keep their lists.
+      const others = Object.entries(all).filter(([id]) => id !== userId).sort((a, b) => b[1].at - a[1].at).slice(0, 2);
+      await chrome.storage.local.set({ [COURSE_CACHE_KEY]: Object.fromEntries([[userId, { at: now, courses }], ...others]) });
+      return { saved: Object.keys(message.courses || {}).length };
+    });
+    courseCacheQueue = run.catch(() => {});
+    return run;
+  }
+
   function handleMessage(message, sender) {
+    if (message?.type === 'COURSE_CACHE_GET' || message?.type === 'COURSE_CACHE_PUT') {
+      return courseCache(message, sender).then(data => ({ ok: true, data }),
+        e => ({ ok: false, error: { code: e.code || 'REQUEST_FAILED', message: String(e.message).slice(0, 240) } }));
+    }
     // Planner commands keep their own storage key, so they never wait behind a long Drive or Calendar step.
     if (typeof message?.type === 'string' && message.type.startsWith('PLANNER_')) {
       const planner = dep('UmSpecPlannerWorker', './planner.js');
@@ -787,6 +863,14 @@ if (typeof importScripts === 'function') {
     chrome.runtime.onMessage.addListener((message, sender, reply) => {
       // The hidden background reader talks only to this worker; its requests are not student commands.
       if (message?.target === 'umspec-offscreen') return;
+      // Opening the side panel needs the click that sent this message, so it is handled before any await.
+      if (message?.type === 'PLANNER_OPEN_SETUP') {
+        const planner = root.UmSpecPlannerWorker;
+        let opening;
+        try { opening = Promise.resolve(planner.openSetup(sender)); } catch (e) { opening = Promise.reject(e); }
+        opening.then(data => reply({ ok: true, data }), e => reply({ ok: false, error: { code: e.code || 'REQUEST_FAILED', message: String(e.message).slice(0, 240) } }));
+        return true;
+      }
       if (message?.target === 'umspec-worker') {
         if (sender.id === chrome.runtime.id && !sender.tab && message.type === 'BG_SCAN_PROGRESS' && bgProgress) {
           bgProgress = { phase: 'scanning', course: Number(message.course) || 0, courses: Number(message.courses) || 0 };

@@ -37,6 +37,7 @@
     attendance: '<circle cx="9" cy="8" r="3.5"/><path d="M3 20a6 6 0 0 1 12 0M16 11l2 2 4-4"/>', notice: '<path d="M4 10v4h3l6 4V6L7 10Z"/><path d="M17 9a4 4 0 0 1 0 6"/>',
     event: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18"/>', eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',
     ext: '<path d="M14 4h6v6M20 4l-8 8M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>', caret: '<path d="m9 6 6 6-6 6"/>', down: '<path d="M12 4v12M6 10l6 6 6-6M4 20h16"/>',
+    chevDown: '<path d="m6 9 6 6 6-6"/>', undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>',
     search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>', left: '<path d="m15 6-6 6 6 6"/>', right: '<path d="m9 6 6 6-6 6"/>'
   };
 
@@ -88,26 +89,42 @@
     applyTheme();
     for (const node of document.querySelectorAll('[data-t]')) node.textContent = t(node.dataset.t);
     for (const node of document.querySelectorAll('[data-tip]')) { node.title = t(node.dataset.tip); node.setAttribute('aria-label', t(node.dataset.tip)); }
-    for (const button of document.querySelectorAll('[data-lang]')) button.setAttribute('aria-pressed', String(button.dataset.lang === prefs.lang));
+    $('#lang-select').value = prefs.lang;
     for (const tab of document.querySelectorAll('[data-view]')) { const on = tab.dataset.view === ui.view; tab.setAttribute('aria-selected', String(on)); tab.tabIndex = on ? 0 : -1; }
     const week = data ? C.semesterWeek(data.items) : null;
     $('#week-pill').hidden = !week; $('#week-pill').textContent = prefs.lang === 'zh' ? '第 ' + week + ' 周' : t('week').toUpperCase() + ' ' + week;
     $('#updated').textContent = data?.collectedAt ? t('lastUpdated') + ' ' + fmt(data.collectedAt, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
     $('#refresh').disabled = busy;
-    $('#refresh').querySelector('span').textContent = busy ? t('refreshing') : t('refresh');
+    $('#refresh').classList.toggle('spin', busy);
+    $('#refresh').title = busy ? t('refreshing') : t('refresh');
+    const now = Date.now(), hour = Math.floor(C.mytParts(now).min / 60);
+    $('#hero-hello').textContent = t(hour < 12 ? 'morning' : hour < 18 ? 'afternoon' : 'evening');
+    $('#hero-date').textContent = fmt(now, { weekday: 'long', day: 'numeric', month: 'long' });
     $('#open-side').hidden = panelMode || !chrome.sidePanel?.open;
     renderChips();
     renderSyncPill();
   }
   function renderChips() {
     const box = $('#course-chips');
-    box.hidden = ui.view === 'settings' || !courses().length;
+    box.hidden = ui.view === 'settings' || ui.view === 'sync' || !courses().length;
     const all = data ? C.visibleItems(data, prefs) : [];
     const count = id => (ui.view === 'materials' ? (data?.materials || []).filter(m => (id === 'all' || m.courseId === id) && (prefs.showAllOcc || C.occMatches(m.occ, occFor(m.courseId)))) :
       all.filter(i => id === 'all' || i.courseId === id)).length;
-    box.replaceChildren(
-      h('button', { type: 'button', class: 'chip', 'aria-pressed': String(ui.course === 'all'), onclick: () => setCourse('all') }, t('allCourses') + ' ' + courses().length, h('span', { class: 'n', text: count('all') })),
-      ...courses().map(c => h('button', { type: 'button', class: 'chip', title: c.fullName, 'aria-pressed': String(ui.course === c.id), onclick: () => setCourse(c.id) }, c.abbrev, h('span', { class: 'n', text: count(c.id) }))));
+    // Collapsed to one line that names the chosen course; choosing a course folds the list away again.
+    const current = courseById(ui.course), open = Boolean(ui.chipsOpen);
+    const pick = id => { ui.chipsOpen = false; setCourse(id); };
+    const list = h('div', { class: 'chips-list', id: 'chips-list' },
+      h('button', { type: 'button', class: 'chip', 'aria-pressed': String(ui.course === 'all'), onclick: () => pick('all') }, t('allCourses') + ' ' + courses().length, h('span', { class: 'n', text: count('all') })),
+      ...courses().map(c => h('button', { type: 'button', class: 'chip', title: c.fullName, 'aria-pressed': String(ui.course === c.id), onclick: () => pick(c.id) }, c.abbrev, h('span', { class: 'n', text: count(c.id) }))));
+    const wrap = h('div', { class: 'chips-wrap' + (open ? ' open' : '') }, list);
+    wrap.inert = !open;
+    const toggle = h('button', { type: 'button', class: 'chips-toggle', 'aria-expanded': String(open), 'aria-controls': 'chips-list', title: t('chooseCourse'),
+      onclick: () => { ui.chipsOpen = !ui.chipsOpen; saveUi(); const now = ui.chipsOpen; wrap.classList.toggle('open', now); wrap.inert = !now; toggle.setAttribute('aria-expanded', String(now)); } },
+      h('span', { class: 'chips-label', text: t('courses') }),
+      h('strong', { text: current ? current.abbrev : t('allCourses') + ' ' + courses().length }),
+      h('span', { class: 'n', text: count(current ? current.id : 'all') }),
+      h('span', { class: 'chev', 'aria-hidden': 'true' }, svg(ICONS.chevDown)));
+    box.replaceChildren(toggle, wrap);
   }
   function setCourse(id) { ui.course = id; saveUi(); render(); }
   function setView(view) { ui.view = view; saveUi(); render(); scrollToToday(); }
@@ -130,14 +147,14 @@
   function renderSyncPill() {
     const pill = $('#sync-pill');
     const states = [serviceState(sync?.drive), serviceState(sync?.calendar)].filter(s => sync?.account || s.key !== 'none');
-    if (!sync?.account) { pill.hidden = true; return; }
+    pill.title = t('syncStatus');
+    pill.onclick = () => setView('sync');
+    if (!sync?.account) { pill.hidden = false; pill.className = 'sync-pill none'; pill.replaceChildren(h('i', { 'aria-hidden': 'true' }), 'Google · ' + t('stNotConnected')); return; }
     const worst = states.sort((a, b) => RANK[b.key] - RANK[a.key])[0];
     pill.hidden = false;
     pill.className = 'sync-pill ' + worst.key;
     const running = sync.drive?.running ? sync.drive : sync.calendar?.running ? sync.calendar : null;
     pill.replaceChildren(h('i', { 'aria-hidden': 'true' }), running && running.total ? t('stSyncing') + ' ' + running.cursor + '/' + running.total : worst.key === 'ok' ? t('allGood') : worst.label);
-    pill.title = t('syncStatus');
-    pill.onclick = () => { if (ui.view === 'settings') setView('calendar'); requestAnimationFrame(() => $('#overview')?.scrollIntoView({ block: 'start', behavior: 'smooth' })); };
   }
   function serviceRow(kind, service) {
     const state = serviceState(service);
@@ -161,10 +178,8 @@
     return h('div', { class: 'stat ' + (tone || '') }, h('span', { class: 'stat-label', text: label }), h('strong', { class: 'stat-value', text: String(value) }), sub ? h('span', { class: 'stat-sub', text: sub }) : null);
   }
   function renderOverview() {
-    const box = $('#overview');
-    if (!box) return;
-    box.hidden = ui.view === 'settings';
-    if (box.hidden) return;
+    const box = $('#overview'), statsBox = $('#hero-stats');
+    if (!box || !statsBox) return;
     const now = Date.now(), list = items();
     const deadline = i => i.kind === 'assignment' || i.kind === 'quiz';
     const dueWeek = list.filter(i => deadline(i) && i.start >= now && i.start - now <= 7 * DAY && C.itemState(i, now) !== 'done').length;
@@ -174,12 +189,15 @@
     const mats = (data?.materials || []).filter(m => ui.course === 'all' || m.courseId === ui.course);
     const inDrive = mats.filter(m => driveKeys.has(m.courseId + ':' + m.cmid)).length;
     const services = sync?.account ? [serviceRow('drive', sync.drive), serviceRow('calendar', sync.calendar)] : [serviceRow('drive', null)];
+    statsBox.replaceChildren(
+      stat(t('dueWeek'), dueWeek, dueWeek ? 'warn' : ''),
+      stat(t('overdueNow'), overdue, overdue ? 'bad' : 'good'),
+      stat(t('classesToday'), classes, ''),
+      stat(t('filesSynced'), inDrive, '', mats.length ? inDrive + ' / ' + mats.length : ''));
+    // The service cards live on the Sync tab, next to the controls that change them.
+    box.hidden = ui.view !== 'sync';
+    if (box.hidden) return;
     box.replaceChildren(
-      h('div', { class: 'stats' },
-        stat(t('dueWeek'), dueWeek, dueWeek ? 'warn' : ''),
-        stat(t('overdueNow'), overdue, overdue ? 'bad' : 'good'),
-        stat(t('classesToday'), classes, ''),
-        stat(t('filesSynced'), inDrive, '', mats.length ? inDrive + ' / ' + mats.length : '')),
       h('div', { class: 'sync-card' },
         h('div', { class: 'sync-head' }, h('h2', { text: t('syncStatus') }), sync?.account ? h('span', { class: 'sync-acct', text: sync.account }) : null),
         ...services,
@@ -223,6 +241,46 @@
       item.kind === 'attendance' && timeRange ? h('div', { class: 'meta' }, h('span', { text: item.title })) : null,
       metaBox,
       h('div', { class: 'side' }, occ || h('span'), ...side));
+  }
+
+  // List cards show the subject and what is due; the time, status and actions sit on the back, one tap away.
+  const STICKERS = { assignment: '✏️', quiz: '🧠', attendance: '🙋', notice: '📣', event: '📌' };
+  const flipped = new Set();
+  const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+  function flipCard(item, now) {
+    const course = courseById(item.courseId), state = C.itemState(item, now), open = flipped.has(item.key);
+    const front = h('button', { type: 'button', class: 'face front', 'aria-expanded': String(open), title: t('showDetails') },
+      h('span', { class: 'sticker', 'aria-hidden': 'true', text: STICKERS[item.kind] || STICKERS.event }),
+      h('span', { class: 'front-text' },
+        h('span', { class: 'subject' }, course ? h('b', { text: course.code }) : null, h('span', { text: course ? course.name : t(item.kind) })),
+        h('span', { class: 'what', text: item.title })),
+      h('span', { class: 'state-dot ' + state, title: t(state) || t(item.kind) }));
+    const back = card(item, now);
+    back.classList.add('face', 'back');
+    const flipBack = h('button', { type: 'button', class: 'flip-back', 'aria-label': t('flipBack'), title: t('flipBack') }, svg(ICONS.undo));
+    back.append(flipBack);
+    const wrap = h('div', { class: 'flip ' + item.kind + (open ? ' flipped' : '') }, front, back);
+    const show = side => {
+      const toBack = side === 'back';
+      wrap.classList.toggle('flipped', toBack);
+      front.hidden = toBack; back.hidden = !toBack;
+      front.setAttribute('aria-expanded', String(toBack));
+      toBack ? flipped.add(item.key) : flipped.delete(item.key);
+    };
+    // Turn edge-on, swap the faces, then turn back: the card can change height without the faces overlapping.
+    const turn = side => {
+      const hadFocus = wrap.contains(document.activeElement);
+      const done = () => { show(side); if (hadFocus) (side === 'back' ? flipBack : front).focus({ preventScroll: true }); };
+      if (reducedMotion() || !wrap.animate) return done();
+      wrap.animate([{ transform: 'perspective(900px) rotateY(0deg)' }, { transform: 'perspective(900px) rotateY(90deg)' }], { duration: 120, easing: 'cubic-bezier(.5,0,.75,0)' })
+        .finished.then(() => { done(); wrap.animate([{ transform: 'perspective(900px) rotateY(-90deg)' }, { transform: 'perspective(900px) rotateY(0deg)' }], { duration: 200, easing: 'cubic-bezier(.2,.9,.3,1.15)' }); });
+    };
+    front.addEventListener('click', () => turn('back'));
+    flipBack.addEventListener('click', () => turn('front'));
+    // A tap on the back's empty space also turns it over; links and buttons keep their own job.
+    back.addEventListener('click', event => { if (!event.target.closest('a,button')) turn('front'); });
+    show(open ? 'back' : 'front');
+    return wrap;
   }
 
   // ---------- Calendar ----------
@@ -269,7 +327,7 @@
     const agendaItems = (byDay.get(ui.day) || []).sort((a, b) => order(a) - order(b) || a.start - b.start);
     const right = h('section', { class: 'box' },
       h('div', { class: 'agenda-head' }, h('span', { class: 'big', text: d }), h('span', { class: 'sub' }, fmt(dayStart + 12 * 3600000, { weekday: 'long' }), h('br'), fmt(dayStart + 12 * 3600000, { month: 'long', year: 'numeric' }))),
-      h('div', { class: 'agenda' }, agendaItems.length ? agendaItems.map(item => card(item, now)) : h('p', { class: 'empty', text: data ? t('nothingDay') : t('nothing') })));
+      h('div', { class: 'agenda' }, agendaItems.length ? agendaItems.map(item => flipCard(item, now)) : h('p', { class: 'empty', text: data ? t('nothingDay') : t('nothing') })));
     view.append(h('div', { class: 'cal-layout' }, left, right));
   }
   const order = item => ({ assignment: 0, quiz: 1, attendance: 2, notice: 3, event: 4 })[item.kind] ?? 5;
@@ -296,7 +354,7 @@
         else if (key !== todayKey) timeline.append(h('div', { class: 'tl-day', text: fmt(item.start, { day: '2-digit', month: 'short', weekday: 'short' }) }));
         timeline.append(h('div', { class: 'tl-items' })); lastKey = key;
       }
-      timeline.lastChild.append(card(item, now));
+      timeline.lastChild.append(flipCard(item, now));
     }
     if (!todayShown) timeline.append(marker());
     const main = h('section', {},
@@ -600,10 +658,17 @@
       })()));
 
     const look = h('section', { class: 'box' }, h('h3', { text: t('language') + ' · ' + t('theme') }),
-      h('div', { class: 'row' }, h('span', { text: t('language') }), h('div', { class: 'seg' }, ...[['en', 'English'], ['ms', 'Bahasa Melayu'], ['zh', '中文']].map(([value, label]) => h('button', { type: 'button', 'aria-pressed': String(prefs.lang === value), onclick: () => savePrefs({ lang: value }) }, label)))),
+      h('div', { class: 'row' }, h('label', { for: 'settings-lang', text: t('language') }),
+        h('select', { id: 'settings-lang', class: 'lang-dropdown', onchange: event => savePrefs({ lang: event.target.value }) },
+          ...[['en', 'English'], ['ms', 'Bahasa Melayu'], ['zh', '中文']].map(([value, label]) => h('option', { value, selected: prefs.lang === value }, label)))),
       h('div', { class: 'row' }, h('span', { text: t('theme') }), h('div', { class: 'seg' }, ...['system', 'light', 'dark'].map(value => h('button', { type: 'button', 'aria-pressed': String(prefs.theme === value), onclick: () => savePrefs({ theme: value }) }, t('theme' + value[0].toUpperCase() + value.slice(1)))))),
       h('div', { class: 'row' }, h('span', { class: 'mono', text: 'Alt+Shift+P' }), h('button', { type: 'button', class: 'btn small', onclick: async () => { await chrome.storage.local.remove(DATA); data = null; await chrome.runtime.sendMessage({ type: 'PLANNER_RESCHEDULE' }).catch(() => {}); render(); } }, t('clearData'))));
-    view.append(h('div', { class: 'settings' }, occBox, reminderBox, look));
+    const about = h('section', { class: 'box' }, h('h3', { text: t('about') }),
+      h('p', { class: 'help' }, 'UM Spec ' + (chrome.runtime.getManifest?.()?.version || '') + ' · ', h('a', { href: 'https://github.com/Chee613/UmSpec', target: '_blank', rel: 'noopener noreferrer', text: 'GitHub' })),
+      h('p', { class: 'help credit' }, t('photoBy') + ': ',
+        h('a', { href: 'https://commons.wikimedia.org/wiki/File:Dewan_Tunku_Canselor_at_night.jpg', target: '_blank', rel: 'noopener noreferrer', text: 'Dewan Tunku Canselor at night' }),
+        ' by PeaceSeekers, ', h('a', { href: 'https://creativecommons.org/licenses/by/4.0/', target: '_blank', rel: 'noopener noreferrer', text: 'CC BY 4.0' }), ', via Wikimedia Commons (resized).'));
+    view.append(h('div', { class: 'settings' }, occBox, reminderBox, look, about));
   }
   function toggle(value, change) {
     const input = h('input', { type: 'checkbox', role: 'switch' }); input.checked = Boolean(value);
@@ -647,19 +712,42 @@
     setTimeout(() => URL.revokeObjectURL(url), 30000);
   }
 
+  // ---------- Sync tab ----------
+  // The toolbar controls (ZIP/Drive, Google account, Calendar) run in their own page, framed here so the
+  // service worker still sees the trusted popup page as the sender. The frame loads once and is only shown or hidden.
+  function renderSyncView() {
+    const section = $('#sync-view'), frame = $('#sync-frame');
+    section.hidden = ui.view !== 'sync';
+    const theme = document.documentElement.dataset.theme;
+    if (!section.hidden && !frame.src) {
+      frame.addEventListener('load', () => {
+        const win = frame.contentWindow, doc = frame.contentDocument;
+        if (!doc) return;
+        const page = doc.querySelector('.popup') || doc.body;
+        const fit = () => { frame.style.height = Math.max(320, Math.ceil(page.getBoundingClientRect().height)) + 'px'; };
+        new win.ResizeObserver(fit).observe(page);
+        fit();
+      });
+      frame.src = '../popup/popup.html?embedded=1&theme=' + theme;
+    }
+    if (frame.contentDocument?.documentElement) frame.contentDocument.documentElement.dataset.theme = theme;
+  }
+
   // ---------- Render ----------
   function render() {
     if (!prefs) return;
     renderShell();
     renderOverview();
     const view = $('#view'); view.replaceChildren();
+    view.hidden = ui.view === 'sync';
+    renderSyncView();
     if (ui.view === 'calendar') renderCalendar(view);
     else if (ui.view === 'list') renderList(view);
     else if (ui.view === 'timetable') renderTimetable(view);
     else if (ui.view === 'materials') renderMaterials(view);
-    else renderSettings(view);
+    else if (ui.view === 'settings') renderSettings(view);
     if (ui.view !== 'materials') $('.selbar')?.remove();
-    if (!data && !busy && ui.view !== 'settings' && $('#notice').hidden) notice(t('nothing'), '', [h('button', { type: 'button', class: 'btn small primary', onclick: refresh }, t('refresh'))]);
+    if (!data && !busy && ui.view !== 'settings' && ui.view !== 'sync' && $('#notice').hidden) notice(t('nothing'), '', [h('button', { type: 'button', class: 'btn small primary', onclick: refresh }, t('refresh'))]);
   }
 
   // ---------- Wiring ----------
@@ -672,7 +760,7 @@
       event.preventDefault(); const target = tabs[(next + tabs.length) % tabs.length]; setView(target.dataset.view); target.focus();
     });
   }
-  for (const button of document.querySelectorAll('[data-lang]')) button.addEventListener('click', () => savePrefs({ lang: button.dataset.lang }));
+  $('#lang-select').addEventListener('change', event => savePrefs({ lang: event.target.value }));
   $('#theme-toggle').addEventListener('click', () => savePrefs({ theme: document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark' }));
   $('#refresh').addEventListener('click', refresh);
   $('#open-side').addEventListener('click', async () => { try { const win = await chrome.windows.getCurrent(); await chrome.sidePanel.open({ windowId: win.id }); } catch (error) { notice(error.message, 'error'); } });
@@ -680,7 +768,18 @@
   // Keeps the timetable's "now" line and LIVE badge current without disturbing other views.
   setInterval(() => { if (ui.view === 'timetable' && !document.hidden) render(); }, 60000);
 
-  load().then(() => {
+  // The Spectrum logo button opens the panel at its Sync tab while setup is still needed.
+  async function requestedView() {
+    if (!panelMode) return;
+    try {
+      const { umspecOpenView: view } = await chrome.storage.session.get('umspecOpenView');
+      if (view === 'sync') { ui.view = 'sync'; await chrome.storage.session.remove('umspecOpenView'); }
+    } catch {}
+  }
+  chrome.runtime.onMessage.addListener(message => {
+    if (panelMode && message?.type === 'UMSPEC_SHOW_VIEW' && message.view === 'sync') { chrome.storage.session?.remove('umspecOpenView').catch(() => {}); setView('sync'); }
+  });
+  Promise.all([load(), requestedView()]).then(() => {
     render();
     loadSync();
     // Relative times ("5M ago") stay current.
