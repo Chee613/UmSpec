@@ -162,12 +162,51 @@
     if (/^https?:\/\//i.test(text) || text.startsWith('/')) return text;
     return text.match(/https:\/\/[^\s"'<>]+/i)?.[0] || text;
   }
-  function parseCourseActivitiesFromHTML(cHtml, course, Parser = root.DOMParser) {
-    const cDoc = new Parser().parseFromString(cHtml, 'text/html');
-    if (cDoc.querySelector('form#login, input[name="password"]')) throw new Error('Spectrum session expired. Sign in again.');
-    const items = [];
-    const externalLinks = [];
-    const seenUrls = new Set();
+  const ORIGIN = 'https://spectrum.um.edu.my';
+  const loginExpired = () => Object.assign(new Error('Spectrum session expired. Sign in again.'), { code: 'LOGIN_REQUIRED' });
+  // Generic link words say nothing about the file, so the file's own name is used for those.
+  const MATERIAL_HOSTS = /(?:^|\.)(?:docs\.google\.com|drive\.google\.com|sharepoint\.com|onedrive\.live\.com|1drv\.ms|dropbox\.com|github\.com|box\.com)$/i;
+  const GENERIC_LINK_TEXT = /^(?:click(?: here)?|here|download|link|open|view|https?:\/\/\S+)$/i;
+  function absolute(value) {
+    try { return new URL(repairLink(value), ORIGIN); } catch { return null; }
+  }
+  function isSpectrumFile(url) {
+    return url?.origin === ORIGIN && url.pathname.includes('/pluginfile.php/') && !/\/(?:user\/icon|theme|core_admin|course\/overviewfiles)\//.test(url.pathname);
+  }
+  function readCourseDoc(cDoc, course, state) {
+    if (cDoc.querySelector('form#login, input[name="password"]')) throw loginExpired();
+    const { items, externalLinks, seenUrls } = state, deferred = [];
+    const base = { courseName: course?.fullName || '', courseFolder: course?.folderName || '' };
+    // A text block ("Text and media area") or a section's description can hold several files and links, not just one.
+    function addEmbedded(anchor, secName, moduleId, anyHost = true) {
+      const url = absolute(anchor.getAttribute?.('href') ?? anchor.href);
+      if (!url || !/^https:$/.test(url.protocol) || seenUrls.has(url.href)) return;
+      const title = (anchor.textContent || '').replace(/\s+/g, ' ').trim();
+      if (isSpectrumFile(url)) {
+        seenUrls.add(url.href);
+        // "Material" lets the Drive name come from the file itself.
+        const name = title && !GENERIC_LINK_TEXT.test(title) && !/\.[a-z0-9]{2,5}$/i.test(title) ? title : 'Material';
+        const ext = extensionOf(url.pathname);
+        const cat = classifyAdaptiveCategory(name === 'Material' ? decodeURIComponent(url.pathname.split('/').pop() || '') : name, secName, ext);
+        items.push({ name, url: url.href, type: 'label', moduleId, category: cat.id, section: secName,
+          isVideo: isVideoActivity(name, url.href, 'label', cat.id), isProforma: /proforma|pro-forma|course outline|maklumat kursus|syllabus/i.test(name), ...base });
+        return;
+      }
+      // A link to a Spectrum file activity can point at one hidden from the course page; it is read after the page's
+      // own activities, so a listed activity keeps its own title.
+      const linked = url.origin === ORIGIN && url.pathname.match(/^\/mod\/(resource|folder|page|book)\/view\.php$/);
+      if (linked && /^\d+$/.test(url.searchParams.get('id') || '')) { deferred.push({ anchor, url, title, secName, type: linked[1] }); return; }
+      // Other Spectrum pages are activities read elsewhere; only outside links are kept from text.
+      if (url.origin === ORIGIN || !isMaterialLink(title, url.href)) return;
+      // Text blocks also hold class WhatsApp groups, Meet rooms and padlets; past the first link only file and video hosts count.
+      if (!anyHost && !isExternalVideoUrl(url.href) && !MATERIAL_HOSTS.test(url.hostname)) return;
+      seenUrls.add(url.href);
+      const name = title && !GENERIC_LINK_TEXT.test(title) ? title.slice(0, 160) : url.hostname;
+      const video = isExternalVideoUrl(url.href);
+      if (video) externalLinks.push({ title: name, url: url.href, section: secName, isStreaming: true });
+      items.push({ name, url: url.href, type: 'url', moduleId, category: video ? CATEGORY.media : classifyAdaptiveCategory(name, secName, '').id,
+        section: secName, isVideo: video, isExternal: true, ...base });
+    }
 
     const sections = cDoc.querySelectorAll('.course-content ul.topics > li, .course-content ul.weeks > li, .course-content .section');
     sections.forEach(sec => {
@@ -179,6 +218,12 @@
         const modType = modClasses.length ? modClasses[0].replace('modtype_', '') : '';
         // Subsections only group other activities, and chat rooms hold no course files.
         if (['attendance', 'forum', 'feedback', 'choice', 'subsection', 'chat'].includes(modType)) return;
+        // Labels have no page of their own: every file and outside link in them is kept, not only the first.
+        if (modType === 'label') {
+          const labelId = (act.id || '').match(/^module-(\d+)$/)?.[1] || act.getAttribute?.('data-id') || undefined;
+          (act.querySelectorAll ? [...act.querySelectorAll('a[href]')] : [act.querySelector('a')].filter(Boolean)).forEach((anchor, index) => addEmbedded(anchor, secName, labelId, index === 0));
+          return;
+        }
 
         const inst = act.querySelector('.instancename');
         let actName = inst ? inst.innerText.trim() : 'Material';
@@ -186,7 +231,8 @@
           if (actName.endsWith(sfx)) actName = actName.slice(0, -sfx.length).trim();
         });
 
-        const link = act.querySelector('a');
+        // The activity's own name link, so a link inside its description or completion notes is not taken for it.
+        const link = act.querySelector('a.aalink, .activityname a, .activity-instance a') || act.querySelector('a');
         if (!link || !link.href) return;
         const actUrl = repairLink(link.href);
         // Labels and inline files have no view.php link, so keep Moodle's own module ID for a stable Drive identity.
@@ -249,12 +295,95 @@
           });
         }
       });
-    });
 
-    return { items, externalLinks };
+      // Files attached to the section's own description (outside any activity), kept under the section's ID.
+      sec.querySelectorAll('.summary a[href*="pluginfile.php"], .summarytext a[href*="pluginfile.php"]').forEach(anchor => {
+        if (!anchor.closest || anchor.closest('.activity')) return;
+        const owner = anchor.closest('li.section, .section, [data-for="section"]');
+        const sectionId = owner?.getAttribute?.('data-id');
+        if (/^\d+$/.test(sectionId || '')) addEmbedded(anchor, secName, 'section-' + sectionId);
+      });
+    });
+    for (const { url, title, secName, type } of deferred) {
+      const href = ORIGIN + url.pathname + '?id=' + url.searchParams.get('id');
+      if (seenUrls.has(href) || seenUrls.has(url.href)) continue;
+      seenUrls.add(href);
+      const name = title && !GENERIC_LINK_TEXT.test(title) ? title.slice(0, 160) : 'Material';
+      const cat = classifyAdaptiveCategory(name, secName, '');
+      items.push({ name, url: href, type, moduleId: url.searchParams.get('id'), category: cat.id, section: secName,
+        isVideo: isVideoActivity(name, href, type, cat.id), isProforma: /proforma|pro-forma|course outline|maklumat kursus|syllabus/i.test(name), ...base });
+    }
+
+  }
+  function newScanState() { return { items: [], externalLinks: [], seenUrls: new Set() }; }
+  function parseCourseActivitiesFromHTML(cHtml, course, Parser = root.DOMParser) {
+    const state = newScanState();
+    readCourseDoc(new Parser().parseFromString(cHtml, 'text/html'), course, state);
+    return { items: state.items, externalLinks: state.externalLinks };
   }
 
-  const api = { sanitizeName, formatCourseFolder, classifyAdaptiveCategory, isExternalVideoUrl, isVideoActivity, parseCourseActivitiesFromHTML, VIDEO_EXTENSIONS,
+  // ---------- Sections shown on pages of their own ----------
+  // Some courses show one section per page, use tiles or grids, or (flexsections) fold a section into a link. Those
+  // sections are not on the course page itself, so their own pages are read too.
+  const sectionKeys = el => !el.getAttribute ? [] : [el.getAttribute('data-id') && 's' + el.getAttribute('data-id'),
+    (el.id || '').match(/^section-(\d+)$/)?.[1] && 'n' + el.id.slice(8),
+    el.getAttribute('data-number') && 'n' + el.getAttribute('data-number'),
+    el.getAttribute('data-sectionid') && 'n' + el.getAttribute('data-sectionid')].filter(Boolean);
+  function renderedSections(doc, into = new Set()) {
+    for (const el of doc.querySelectorAll('li.section, [data-for="section"], .course-section')) {
+      if (el.querySelector?.('[data-for="cmlist"], ul.section, .activity')) for (const key of sectionKeys(el)) into.add(key);
+    }
+    return into;
+  }
+  function sectionPageUrls(doc, courseId, rendered = renderedSections(doc)) {
+    const scope = doc.querySelector('#region-main') || doc;
+    const out = new Map();
+    for (const anchor of scope.querySelectorAll('a[href*="section"]')) {
+      const url = absolute(anchor.getAttribute?.('href'));
+      if (!url || url.origin !== ORIGIN) continue;
+      let key, href;
+      if (url.pathname === '/course/section.php' && /^\d+$/.test(url.searchParams.get('id') || '')) {
+        key = 's' + url.searchParams.get('id'); href = ORIGIN + '/course/section.php?id=' + url.searchParams.get('id');
+      } else if (url.pathname === '/course/view.php' && url.searchParams.get('id') === String(courseId) && /^\d+$/.test(url.searchParams.get('section') || '')) {
+        key = 'n' + url.searchParams.get('section'); href = ORIGIN + '/course/view.php?id=' + courseId + '&section=' + url.searchParams.get('section');
+      } else continue;
+      if (!rendered.has(key) && key !== 'n0') out.set(key, href);
+    }
+    return [...out.values()];
+  }
+  // Reads the section pages a course page links to (and the ones those link to), at most `limit` pages.
+  // One section that cannot be opened (hidden, restricted) is skipped; a signed-out session or a stop ends the read.
+  async function sectionDocs(doc, courseId, loadDoc, limit = 40) {
+    const rendered = renderedSections(doc), queue = sectionPageUrls(doc, courseId, rendered), visited = new Set(queue), docs = [];
+    while (queue.length && docs.length < limit) {
+      const url = queue.shift();
+      let page;
+      try { page = await loadDoc(url); }
+      catch (error) {
+        if (error?.name === 'AbortError' || error?.code === 'LOGIN_REQUIRED') throw error;
+        continue;
+      }
+      if (page.querySelector('form#login, input[name="password"]')) throw loginExpired();
+      docs.push(page);
+      renderedSections(page, rendered);
+      for (const next of sectionPageUrls(page, courseId, rendered)) if (!visited.has(next)) { visited.add(next); queue.push(next); }
+    }
+    return docs;
+  }
+  // The whole course: its page plus any sections shown on pages of their own. `fetchHtml(url)` returns a page's HTML.
+  async function scanCourse(course, fetchHtml, Parser = root.DOMParser) {
+    const parse = html => new Parser().parseFromString(html, 'text/html');
+    const doc = parse(await fetchHtml(ORIGIN + '/course/view.php?id=' + encodeURIComponent(course.id)));
+    const state = newScanState();
+    readCourseDoc(doc, course, state);
+    const extra = await sectionDocs(doc, course.id, async url => parse(await fetchHtml(url)));
+    for (const page of extra) readCourseDoc(page, course, state);
+    // The course's own name from its page heading, for a course whose name is not known yet.
+    const title = (doc.querySelector('.page-header-headings h1, #page-header h1, h1')?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 240);
+    return { items: state.items, externalLinks: state.externalLinks, sectionPages: extra.length, title };
+  }
+
+  const api = { sanitizeName, formatCourseFolder, classifyAdaptiveCategory, isExternalVideoUrl, isVideoActivity, parseCourseActivitiesFromHTML, scanCourse, sectionDocs, sectionPageUrls, VIDEO_EXTENSIONS,
     CATEGORY, LEGACY_CATEGORY, weekOf, sequenceOf, displayName, isMaterialLink, repairLink };
   root.UmSpecCourseScan = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

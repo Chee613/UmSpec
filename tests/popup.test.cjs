@@ -197,3 +197,40 @@ test('course totals and ready state appear only after Spectrum context is verifi
   assert.equal(locked.el('status-title').textContent, 'Confirm your Spectrum session');
   assert.equal(locked.el('destination-drive').disabled, true);
 });
+
+test('Set up and sync connects both Google services in one step and runs the first sync in the Spectrum tab', async () => {
+  const status = { ...defaultStatus(), account: null };
+  status.settings.courseIds = [];
+  const page = popup(status, {
+    sendMessage: async (message, saved) => {
+      if (message.type === 'CONNECT_GOOGLE') status.account = { email: 'student@example.com', features: ['drive', 'calendar'] };
+      return { ok: true, data: status };
+    },
+    tabMessage: async (_id, message) => message.type === 'UMSPEC_QUICK_SETUP' ? { ok: true, text: 'Synced. Planner, Drive and Calendar are up to date.' } : { ok: true }
+  });
+  await page.start();
+  assert.equal(page.el('setup-card').hidden, false);
+  assert.equal(page.el('setup-sync').disabled, false);
+  await page.el('setup-sync').emit('click');
+  const connects = page.messages.filter(message => message.type === 'CONNECT_GOOGLE');
+  assert.deepEqual(connects.map(message => message.feature), ['all']);
+  assert.ok(page.tabMessages.some(message => message.type === 'UMSPEC_QUICK_SETUP'));
+  assert.match(page.el('sync-status').textContent, /up to date/);
+});
+
+test('Set up and sync is hidden once courses, folder, Drive and Calendar are all set', async () => {
+  const status = defaultStatus();
+  status.settings.courseIds = ['1'];
+  const page = popup(status); await page.start();
+  assert.equal(page.el('setup-card').hidden, true);
+});
+
+test('Set up and sync skips Google sign-in when both services are already connected', async () => {
+  const status = defaultStatus();
+  status.settings.courseIds = [];
+  const page = popup(status, { tabMessage: async (_id, message) => message.type === 'UMSPEC_QUICK_SETUP' ? { ok: false, text: 'No current courses were found on Spectrum.' } : { ok: true } });
+  await page.start();
+  await page.el('setup-sync').emit('click');
+  assert.equal(page.messages.some(message => message.type === 'CONNECT_GOOGLE'), false);
+  assert.match(page.el('sync-status').textContent, /No current courses/);
+});

@@ -13,8 +13,7 @@
     "128": "icons/icon128.png"
   },
   "action": {
-    "default_popup": "popup/popup.html",
-    "default_title": "UmSpec Course Exporter",
+    "default_title": "Open UM Spec",
     "default_icon": {
       "16": "icons/icon16.png",
       "48": "icons/icon48.png",

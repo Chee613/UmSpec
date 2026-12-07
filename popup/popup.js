@@ -1,8 +1,18 @@
+// The planner's Sync tab frames this page with ?embedded=1: it then drops its own header and follows the active tab.
+const EMBEDDED = /[?&]embedded=1(?:&|$)/.test(globalThis.location?.search || '');
+if (EMBEDDED) {
+  document.documentElement.classList.add('embedded');
+  const theme = /[?&]theme=(dark|light)(?:&|$)/.exec(location.search)?.[1];
+  if (theme) document.documentElement.dataset.theme = theme;
+}
+// The Spectrum logo button opens this page as a small window with ?tabId=N when Chrome will not open the side panel;
+// it then works on that Spectrum tab rather than on whichever tab is active.
+const TARGET_TAB = Number(/[?&]tabId=(\d+)(?:&|$)/.exec(globalThis.location?.search || '')?.[1]) || null;
 document.addEventListener('DOMContentLoaded', async () => {
   'use strict';
   const el = id => document.getElementById(id);
   const controls = [...document.querySelectorAll('[data-control]')];
-  let activeTab = null, isSpectrum = false, contextReady = false, status = null, busy = true;
+  let activeTab = null, isSpectrum = false, contextReady = false, status = null, busy = true, resultMessage = '';
   const showMessage = message => { el('sync-status').textContent = String(message || '').slice(0, 240); };
   const request = async message => {
     const result = await chrome.runtime.sendMessage({ ...message, tabId: activeTab?.id });
@@ -48,6 +58,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     el('status-title').textContent = available ? 'Spectrum is ready' : isSpectrum ? 'Confirm your Spectrum session' : 'Open Spectrum to begin';
     el('status-desc').textContent = isSpectrum ? available ? 'Choose courses, save files and manage dates.' : 'Open courses to sign in and choose your files.' : 'Your course files stay a click away.';
     el('status-indicator').classList.toggle('active', available);
+    // One-click setup until courses are chosen and both Google services are connected.
+    const setUp = drive && calendar && settings.courseIds?.length > 0 && Boolean(settings.archiveId);
+    el('setup-card').hidden = !available || !status?.configured || setUp;
+    el('setup-sync').disabled = !available || !status?.configured;
     el('drive-settings').disabled = false;
     el('drive-settings').hidden = drive;
     el('google-setup').disabled = false;
@@ -61,7 +75,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     el('download-videos').checked = settings.videoPolicy === 'include';
     el('download-videos').disabled = !available;
     el('auto-sync').checked = Boolean(settings.autoSync);
-    el('auto-sync').disabled = !available || !drive || !status?.syncTimes?.drive?.lastSuccessfulSyncAt;
+    el('auto-sync').disabled = !available || !drive || !(status?.syncTimes?.drive?.lastSuccessfulSyncAt || status?.syncTimes?.drive?.lastCompletedSyncAt);
     el('auto-sync-hint').textContent = el('auto-sync').disabled ? 'Available after your first successful Drive sync.' : 'Checks on page visits, at most once every 15 minutes.';
     el('calendar-enabled').checked = Boolean(settings.calendarEnabled);
     el('calendar-enabled').disabled = !available || !calendar;
@@ -102,7 +116,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     catch (error) {
       errorMessage = error.message;
       try { status = await request({ type: 'GET_STATUS' }); } catch { status = null; }
-    } finally { busy = false; render(); showMessage(errorMessage || normalMessage()); }
+    } finally { busy = false; render(); showMessage(errorMessage || resultMessage || normalMessage()); resultMessage = ''; }
   }
   async function save(settings) {
     const data = await request({ type: 'SAVE_SETTINGS', settings });
@@ -123,6 +137,25 @@ document.addEventListener('DOMContentLoaded', async () => {
     await refreshContext();
     return data;
   }));
+  // Set up and sync: Google sign-in for Drive and Calendar on one screen (only from this trusted page), then the
+  // Spectrum tab picks this semester's courses and a folder, refreshes the planner and runs the first sync.
+  el('setup-sync').addEventListener('click', () => action(async () => {
+    const features = status?.account?.features || [];
+    if (!features.includes('drive') || !features.includes('calendar')) {
+      const allowed = await chrome.permissions.request({ origins: ['https://www.googleapis.com/*'] });
+      if (!allowed) throw new Error('Google access was not granted. ZIP remains available.');
+      showMessage('Choose your Google account and allow Drive and Calendar…');
+      await request({ type: 'CONNECT_GOOGLE', feature: 'all' });
+      await refreshContext();
+    }
+    showMessage('Setting up and syncing. The first sync can take a few minutes; keep the Spectrum tab open.');
+    let result;
+    try { result = await chrome.tabs.sendMessage(activeTab.id, { type: 'UMSPEC_QUICK_SETUP' }); }
+    catch { throw new Error('Refresh the Spectrum tab, then choose Set up and sync again.'); }
+    if (!result?.ok) throw new Error(result?.text || 'Setup did not finish. Try again.');
+    resultMessage = result.text;
+    return request({ type: 'GET_STATUS' });
+  }));
   el('disconnect-google').addEventListener('click', () => action(async () => {
     const data = await request({ type: 'DISCONNECT_GOOGLE' });
     if (isSpectrum) await refreshContext();
@@ -141,27 +174,44 @@ document.addEventListener('DOMContentLoaded', async () => {
     el('action-btn').disabled = true;
     try {
       if (isSpectrum) await chrome.scripting.executeScript({ target: { tabId: activeTab.id }, func: () => {
-        const trigger = document.getElementById('umspec-trigger-btn');
-        if (!trigger) throw new Error('Refresh Spectrum to load UmSpec.');
-        trigger.click();
+        // The floating button now syncs, so the course dialog is opened directly.
+        const exporter = globalThis.UmSpecExporter;
+        if (!exporter?.openModal) throw new Error('Refresh Spectrum to load UmSpec.');
+        exporter.openModal();
       } });
       else await chrome.tabs.create({ url: 'https://spectrum.um.edu.my/my/' });
-      window.close();
+      if (!EMBEDDED) window.close();
     } catch (error) { showMessage(error.message); }
     finally { render(); }
   });
   el('sync-now').addEventListener('click', () => action(async () => {
     await chrome.tabs.sendMessage(activeTab.id, { type: 'UMSPEC_SYNC_NOW' });
-    window.close();
+    if (!EMBEDDED) window.close();
   }));
+  let loading = 0;
+  async function loadContext() {
+    const run = ++loading;
+    busy = true; isSpectrum = false; contextReady = false; render();
+    try {
+      if (TARGET_TAB) activeTab = await chrome.tabs.get(TARGET_TAB).catch(() => null);
+      else [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      try { isSpectrum = new URL(activeTab?.url).origin === 'https://spectrum.um.edu.my'; } catch {}
+      render();
+      if (isSpectrum) await refreshContext();
+      const next = await request({ type: 'GET_STATUS' });
+      if (run !== loading) return;
+      status = next;
+      showMessage(normalMessage());
+    } catch (error) { if (run === loading) showMessage(error.message); }
+    finally { if (run === loading) { busy = false; render(); } }
+  }
   render();
-  try {
-    [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    try { isSpectrum = new URL(activeTab?.url).origin === 'https://spectrum.um.edu.my'; } catch {}
-    render();
-    if (isSpectrum) await refreshContext();
-    status = await request({ type: 'GET_STATUS' });
-    showMessage(normalMessage());
-  } catch (error) { showMessage(error.message); }
-  finally { busy = false; render(); }
+  await loadContext();
+  if (EMBEDDED) {
+    // A side panel stays open while the student moves between tabs, so it re-reads the tab it sits beside.
+    let timer = 0;
+    const later = () => { clearTimeout(timer); timer = setTimeout(loadContext, 300); };
+    chrome.tabs.onActivated.addListener(later);
+    chrome.tabs.onUpdated.addListener((tabId, info, tab) => { if (tab.active && (info.status === 'complete' || info.url)) later(); });
+  }
 });

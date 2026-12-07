@@ -22,7 +22,7 @@ After your first successful sync, automatic Drive updates start when you open a 
 
 ## Google Calendar
 
-When enabled, official dates and reviewed announcement dates are copied to a dedicated UM Spec calendar. Details may include course names, descriptions, reminders, original Spectrum links and meeting links.
+When enabled, official dates, clear test and exam dates from announcements, and reviewed announcement dates are copied to a dedicated UM Spec calendar. Details may include course names, descriptions, reminders, original Spectrum links and meeting links.
 
 UM Spec only reads your calendar list. If its managed calendar is hidden, it tells you how to turn it on in Google Calendar instead of changing your list.
 
@@ -34,7 +34,7 @@ Permissions manage UM Spec-created calendars and read calendar names/IDs to reco
 
 Automatic announcement scanning defaults on for new preferences; saved choices are preserved. Opening Dates, choosing Analyse dates, or exporting selected courses starts a local check of official Spectrum dates and announcement forums. It runs alongside file exports and stores the results in extension storage. Each announcement pass reads up to 100 discussion opening posts; replies and attachment contents are not analysed. An incomplete pass can be continued with Analyse dates.
 
-Date extraction runs locally and saves bounded excerpts/date suggestions for review. It does not send announcements to an AI service. Only approved announcement event details and joining links are copied to Google Calendar. Official dates sync when Calendar is connected and enabled. Stop cancels date analysis and pauses its Calendar writes without stopping a file export.
+Date extraction runs locally and saves bounded excerpts/date suggestions for review. It does not send announcements to an AI service. Only approved announcement event details and joining links are copied to Google Calendar, except a test or exam with one written date and a start and end time, which is copied automatically while Calendar is enabled. Official dates sync when Calendar is connected and enabled. Stop cancels date analysis and pauses its Calendar writes without stopping a file export.
 
 The separate proforma AI preference defaults on and can be turned off in Settings. Before its first analysis, you must accept the disclosure that selected proforma documents and prompts are sent to the configured UM Spec proxy and Google Gemini. Declining skips AI analysis for that export. The bundled default proxy may cache analysis output for up to 90 days. These requests exclude Spectrum cookies and Google access tokens. Automatic Drive/Calendar checks do not call this AI feature.
 

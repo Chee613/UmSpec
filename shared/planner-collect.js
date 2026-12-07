@@ -113,7 +113,7 @@
   function findUserId(html) { return String(html).match(/"userId"\s*:\s*(\d+)/)?.[1] || String(html).match(/data-userid="(\d+)"/)?.[1] || null; }
 
   // ---------- Collection ----------
-  async function collect({ sesskey, userId = null, signal = null, progress = () => {}, now = Date.now(), full = true, knownOcc = {} } = {}) {
+  async function collect({ sesskey, userId = null, signal = null, progress = () => {}, now = Date.now(), full = true, knownOcc = {}, knownForums = {} } = {}) {
     const c = core(), warnings = [];
     if (!sesskey) {
       const response = await fetch(ORIGIN + '/my/', { credentials: 'include', signal: requestSignal(signal) });
@@ -123,12 +123,14 @@
       if (!sesskey) throw fail('LOGIN_REQUIRED', 'Sign in to Spectrum, then refresh the planner.');
     }
     progress('courses', 0);
-    let list = (await one(sesskey, 'core_course_get_enrolled_courses_by_timeline_classification', { classification: 'inprogress', limit: 0, offset: 0, sort: 'fullname' }, signal))?.courses || [];
-    if (!list.length) {
-      list = ((await one(sesskey, 'core_course_get_enrolled_courses_by_timeline_classification', { classification: 'all', limit: 0, offset: 0, sort: 'fullname' }, signal))?.courses || [])
-        .filter(x => !x.hidden)
-        .sort((a, b) => (Number(b.startdate) || 0) - (Number(a.startdate) || 0) || (Number(b.id) || 0) - (Number(a.id) || 0));
-    }
+    // "In progress" depends on each course's end date. Lecturers in some faculties set it to the last teaching week, so
+    // a course that ended within the last 120 days (exams, results, late notices) is kept too.
+    const all = ((await one(sesskey, 'core_course_get_enrolled_courses_by_timeline_classification', { classification: 'all', limit: 0, offset: 0, sort: 'fullname' }, signal))?.courses || [])
+      .filter(x => !x.hidden);
+    const nowSec = now / 1000, current = x => (!Number(x.startdate) || Number(x.startdate) <= nowSec + 30 * 86400) && (!Number(x.enddate) || Number(x.enddate) >= nowSec);
+    const recent = x => current(x) || (Number(x.enddate) >= nowSec - 120 * 86400 && Number(x.startdate) <= nowSec);
+    let list = all.filter(recent).sort((a, b) => Number(current(b)) - Number(current(a)) || (Number(b.startdate) || 0) - (Number(a.startdate) || 0) || (Number(b.id) || 0) - (Number(a.id) || 0));
+    if (!list.length) list = all.sort((a, b) => (Number(b.startdate) || 0) - (Number(a.startdate) || 0) || (Number(b.id) || 0) - (Number(a.id) || 0));
     const courses = list.filter(x => x.id > 1).slice(0, 15).map(x => c.courseMeta({ id: x.id, fullName: x.fullname, shortName: x.shortname }));
     const courseIds = new Set(courses.map(x => x.id));
 
@@ -167,7 +169,7 @@
     } catch {}
 
     // A full pass also reads course pages (files, announcements); a quick pass relies on the calendar for attendance activities.
-    const materials = [], detectedOcc = {}, readCmids = new Set();
+    const materials = [], detectedOcc = {}, readCmids = new Set(), forums = {};
     const activitiesByCourse = new Map(courses.map(x => [x.id, c.attendanceFromCalendar([...items.values()], x.id)]));
     let done = 0;
     await pool(courses, 3, async course => {
@@ -175,14 +177,23 @@
         const attendance = new Map(activitiesByCourse.get(course.id).map(a => [a.cmid, a]));
         let activities = null;
         if (full) {
-          activities = courseActivities(await getDoc(course.url, signal));
+          const doc = await getDoc(course.url, signal);
+          // Sections shown on pages of their own (one per page, tiles, folded flexsections) are read as well.
+          const extra = root.UmSpecCourseScan?.sectionDocs ? await root.UmSpecCourseScan.sectionDocs(doc, course.id, url => getDoc(url, signal), 25) : [];
+          const byCmid = new Map();
+          for (const page of [doc, ...extra]) for (const activity of courseActivities(page)) if (!byCmid.has(activity.cmid)) byCmid.set(activity.cmid, activity);
+          activities = [...byCmid.values()];
           materials.push(...c.normaliseMaterials(activities, course.id));
           for (const activity of activities) if (activity.modtype === 'attendance' && activity.restricted) attendance.delete(activity.cmid);
           for (const activity of c.attendanceActivities(activities, course.id)) attendance.set(activity.cmid, activity);
-          for (const forum of c.newsForumEntries(activities)) {
-            try { for (const item of c.announcementItems(forumDiscussions(await getDoc(forum.url, signal)), course.id, now, forum.occ)) items.set(item.key, item); }
-            catch (error) { if (error.code === 'LOGIN_REQUIRED') throw error; warnings.push(course.code + ' announcements: ' + error.message); }
-          }
+        }
+        // Announcement forums are small pages, so they are read on every pass; a quick pass uses the forums the last
+        // full pass found, so new announcements show within 30 minutes rather than six hours.
+        const courseForums = full ? c.newsForumEntries(activities) : (knownForums[course.id] || []);
+        if (full) forums[course.id] = courseForums;
+        for (const forum of courseForums) {
+          try { for (const item of c.announcementItems(forumDiscussions(await getDoc(forum.url, signal)), course.id, now, forum.occ)) items.set(item.key, item); }
+          catch (error) { if (error.code === 'LOGIN_REQUIRED') throw error; warnings.push(course.code + ' announcements: ' + error.message); }
         }
         // Spectrum keeps one attendance activity per OCC (12 in WIA2001). A quick pass reads only the known OCC's reports;
         // a full pass reads every report the student can open, so a wrong remembered OCC is corrected.
@@ -212,7 +223,7 @@
     }
     progress('saving', 98);
     return c.sanitizePlannerData({ collectedAt: now, fullAt: full ? now : null, userHash: userId ? await sha256('umspec-planner:' + userId) : '', courses, items: [...items.values()], materials,
-      detectedOcc, statusKnown: Boolean(outstanding), warnings }, now);
+      detectedOcc, forums: full ? forums : knownForums, statusKnown: Boolean(outstanding), warnings }, now);
   }
 
   // ---------- Files for preview and course packs ----------

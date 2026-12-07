@@ -374,9 +374,10 @@ document.addEventListener('DOMContentLoaded', async () => {
       else {
         await chrome.tabs.update(activeTabId, { active: true });
         await chrome.scripting.executeScript({ target: { tabId: activeTabId }, func: () => {
-          const trigger = document.getElementById('umspec-trigger-btn');
-          if (!trigger) throw new Error('Refresh Spectrum to load UmSpec.');
-          trigger.click();
+          // The floating button now syncs, so the course dialog is opened directly.
+          const exporter = globalThis.UmSpecExporter;
+          if (!exporter?.openModal) throw new Error('Refresh Spectrum to load UmSpec.');
+          exporter.openModal();
         } });
       }
     } catch (error) { showToast(error.message || 'Could not open your Spectrum workspace.', 'error'); }

@@ -28,6 +28,7 @@ test('automatic Drive visits require a first successful sync but can resume an a
   assert.equal(sync.shouldRunFeature('drive', { ...status, job: { done: false, status: 'running' } }, true), true);
   assert.equal(sync.shouldRunFeature('drive', { ...status, job: { done: false, status: 'paused' } }, true), false);
   assert.equal(sync.shouldRunFeature('drive', { ...status, syncTimes: { drive: { lastSuccessfulSyncAt: 1 } } }, true), true);
+  assert.equal(sync.shouldRunFeature('drive', { ...status, syncTimes: { drive: { lastCompletedSyncAt: 1 } } }, true), true, 'a finished sync with a failed file counts');
 });
 
 test('Spectrum URL boundary rejects foreign hosts, login paths and session secrets', () => {
@@ -51,6 +52,24 @@ test('official adapter filters selected course deadlines and explicit course mee
   assert.equal(result[0].start, '2026-11-15T23:59:00+08:00');
   assert.equal(result[1].end, '2026-11-15T09:00:00+08:00');
   assert.match(result[0].sourceRevision, /^[a-f0-9]{64}$/);
+});
+
+test('official adapter keeps Turnitin and other activity deadlines, quiz openings and group events, but not classes', async () => {
+  const result = await sync.adaptCalendarResponse([{ data: { weeks: [{ days: [{ events: [
+    { id: 81, course: { id: 123 }, name: 'Final report', eventtype: 'due', modulename: 'turnitintooltwo', timestart: 1794758340, timeduration: 0,
+      url: 'https://spectrum.um.edu.my/mod/turnitintooltwo/view.php?id=55' },
+    { id: 82, course: { id: 123 }, name: 'QUIZ: Barriers opens', eventtype: 'open', modulename: 'quiz', timestart: 1794700800, timeduration: 0 },
+    { id: 83, course: { id: 123 }, name: 'Midterm test (OCC 4)', eventtype: 'group', timestart: 1794700800, timeduration: 3600 },
+    { id: 84, course: { id: 123 }, name: 'Lab attendance', eventtype: 'attendance', modulename: 'attendance', timestart: 1794700800, timeduration: 7200 },
+    { id: 85, course: { id: 123 }, name: 'Personal note', eventtype: 'user', timestart: 1794700800, timeduration: 0 }
+  ] }] }] } }], ['123']);
+  const byId = id => result.find(record => record.sourceKey.endsWith(':event:' + id));
+  assert.deepEqual(result.map(record => record.sourceKey.split(':').pop()).sort(), ['81', '82', '83']);
+  assert.equal(byId(81).title, 'Due at: Final report');
+  assert.equal(byId(81).sourceUrl, 'https://spectrum.um.edu.my/mod/turnitintooltwo/view.php?id=55');
+  assert.doesNotMatch(byId(81).description, /Spectrum:/, 'no submission status is guessed for Turnitin');
+  assert.equal(byId(82).title, 'QUIZ: Barriers opens');
+  assert.equal(byId(83).end, '2026-11-15T09:00:00+08:00');
 });
 
 test('unavailable or malformed calendar capability is never an empty successful scan', async () => {
@@ -436,4 +455,13 @@ test('a deadline for another OCC is kept in Calendar but labelled as not the stu
   assert.match(line(4), /^Spectrum: nothing left to submit$/m, 'the student\'s own OCC');
   const unknown = await sync.adaptCalendarResponse(payload, ['25559'], { mine: () => null, ai: () => null });
   assert.match(unknown.find(r => r.sourceKey.endsWith(':event:1')).description, /not submitted yet/, 'with no known OCC nothing is hidden');
+});
+
+test('the logo button asks for setup until courses are chosen and Google is connected', () => {
+  const ready = { bindingHash: 'b', settings: { courseIds: ['1'] }, account: { features: ['drive'] } };
+  assert.equal(sync.needsSetup(ready), false);
+  assert.equal(sync.needsSetup({ ...ready, settings: { courseIds: [] } }), true);
+  assert.equal(sync.needsSetup({ ...ready, account: null }), true);
+  assert.equal(sync.needsSetup({ ...ready, bindingHash: null }), false, 'signed-out Spectrum is a sign-in problem, not setup');
+  assert.equal(sync.needsSetup(null), false);
 });

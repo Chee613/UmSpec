@@ -78,7 +78,8 @@
     const url = safeURL(file.url);
     const activity = new URL(item.url, origin);
     let moduleId = (activity.origin === origin && /^\/mod\/[^/]+\/view\.php$/.test(activity.pathname) && activity.searchParams.get('id')) || item.moduleId;
-    if (!moduleId || !/^\d+$/.test(String(moduleId))) {
+    // Files attached to a section's description have no module of their own; the section's ID ("section-123") stands in.
+    if (!moduleId || !/^(?:section-)?\d+$/.test(String(moduleId))) {
       if (file.kind !== 'link') throw new Error('Material has no stable Spectrum module ID.');
       moduleId = 'link:' + await core().hashParts([String(item.section || ''), url.href]);
     }

@@ -173,6 +173,14 @@
     }
     return values;
   }
+  const examWords = /\b(test|exam|examination|mid-?term|quiz|ujian|peperiksaan|kuiz)\b/i;
+  // Clear enough to add to Calendar without review: a test or exam on one written date with a start and an end time.
+  // Relative wording ("tomorrow"), several dates, a missing time and possible cancellations all stay in Review.
+  function isClearExam(candidate) {
+    return Boolean(candidate && ['explicit', 'inferred_year'].includes(candidate.reason) && candidate.kind === 'meeting' &&
+      candidate.precision === 'instant' && timestamp(candidate.suggestedStart) && timestamp(candidate.suggestedEnd) &&
+      !candidate.cancellationSuggested && examWords.test(String(candidate.title || '') + ' ' + String(candidate.evidence || '')));
+  }
   function addMinutes(start, minutes) {
     return new Date(Date.parse(start) + (minutes + 480) * 60000).toISOString().slice(0, 19) + '+08:00';
   }
@@ -196,32 +204,42 @@
     const published = post.publishedAt;
     const dated = segments.filter(segment => explicitDates(segment, published).length || relativeDate(segment, published).relative);
     if (!dated.length && explicitDates(title, published).length) dated.push(title);
-    const deadlineWords = /\b(due|deadline|submit|submission|hantar|penghantaran|tarikh akhir|assignment|tugasan)\b/i;
+    // "Due to venue unavailability" explains a change; it is not a due date.
+    const deadlineWords = /\b(due(?!\s+to\b)|deadline|submit|submission|hantar|penghantaran|tarikh akhir|assignment|tugasan)\b/i;
     const meetingWords = /\b(meeting|class|lecture|session|taklimat|kelas|kuliah|mesyuarat|sesi)\b/i;
     const content = title + ' ' + text;
     const namedDateHint = [...content.matchAll(/\b\d{1,2}(?:st|nd|rd|th)?\s+([A-Za-z]+)\b/g)].some(match =>
       months[match[1].toLowerCase()] && !(/^may$/i.test(match[1]) && match[1] !== 'May'));
     // Keyword-only posts ("assignment released", a bare meeting link) carry no date to review, so they are not queued.
     if (!dated.length && !namedDateHint && !/\b(?:week|minggu)\s+\d+\b|\bnext week\b|\bminggu (?:depan|hadapan)\b/i.test(content)) return [];
-    const singleDate = explicitDates(title + '\n' + text, published).length === 1;
+    // The title often repeats the post's date ("Test on Tuesday 8 December"); that is still one date.
+    const singleDate = new Set(explicitDates(title + '\n' + text, published).map(entry => entry.date)).size === 1;
+    const timeOnly = line => {
+      if (!line) return false;
+      const clock = times(line);
+      return clock.length > 0 && clock.length <= 2 &&
+        /^(?:(?:time|masa|pukul|jam|at|from|dari)\s*:?\s*)?$/i.test(line.slice(0, clock[0].index)) &&
+        /^\s*(?:(?:for|selama)\s+\d+(?:\.\d+)?\s*(?:minutes?|mins?|minit|hours?|hrs?|jam))?[.!]?\s*$/i.test(line.slice(clock.at(-1).end)) &&
+        (clock.length === 1 || /^\s*(?:-|–|—|to|until|hingga|sehingga|sampai)\s*$/i.test(line.slice(clock[0].end, clock[1].index)));
+    };
     const suggestions = (dated.length ? dated : [text]).map(segment => {
-      // ponytail: borrow only one time-only neighbouring line for one explicit date.
+      // ponytail: borrow only one time-only line for one explicit date: a neighbouring line, or else the post's one
+      // labelled "Time: 4:00 PM – 6:00 PM" line, which lecturers put under Venue in a list of details.
       if (singleDate && dated.length === 1 && !times(segment).length) {
-        const lines = text.split('\n'), index = lines.indexOf(segment);
-        const adjacent = (segment === title ? [lines[0]] : index < 0 ? [] : [lines[index - 1], lines[index + 1]]).filter(line => {
-          if (!line) return false;
-          const clock = times(line);
-          return clock.length > 0 && clock.length <= 2 &&
-            /^(?:(?:time|masa|pukul|jam|at|from|dari)\s*:?\s*)?$/i.test(line.slice(0, clock[0].index)) &&
-            /^\s*(?:(?:for|selama)\s+\d+(?:\.\d+)?\s*(?:minutes?|mins?|minit|hours?|hrs?|jam))?[.!]?\s*$/i.test(line.slice(clock.at(-1).end)) &&
-            (clock.length === 1 || /^\s*(?:-|–|—|to|until|hingga|sehingga|sampai)\s*$/i.test(line.slice(clock[0].end, clock[1].index)));
-        });
-        if (adjacent.length === 1) segment += '\n' + adjacent[0];
+        const lines = text.split('\n').map(line => line.trim()), index = lines.indexOf(segment);
+        let borrowed = (segment === title ? [lines[0]] : index < 0 ? [] : [lines[index - 1], lines[index + 1]]).filter(timeOnly);
+        if (!borrowed.length) {
+          const labelled = lines.filter(line => /^(?:time|masa|pukul|jam)\s*:/i.test(line) && timeOnly(line));
+          if (labelled.length === 1) borrowed = labelled;
+        }
+        if (borrowed.length === 1) segment += '\n' + borrowed[0];
       }
       const dates = explicitDates(segment, published), relative = dates.length ? { relative: false } : relativeDate(segment, published);
       const multiple = dates.length > 1 || relative.multiple;
       const date = multiple ? null : dates.length ? dates[0].date : relative.date;
-      const kind = /\b(due|deadline|submit|submission|hantar|penghantaran|tarikh akhir)\b/i.test(segment) ? 'deadline' :
+      // A test or exam is something to attend for a set time, so it is a timed event; "quiz due Friday" stays a deadline.
+      const kind = /\b(due(?!\s+to\b)|deadline|submit|submission|hantar|penghantaran|tarikh akhir)\b/i.test(segment) ? 'deadline' :
+        (examWords.test(segment) || examWords.test(title)) && times(segment).length ? 'meeting' :
         meetingWords.test(segment) ? 'meeting' : deadlineWords.test(segment) ? 'deadline' : link ? 'meeting' :
           meetingWords.test(title) ? 'meeting' : deadlineWords.test(title) ? 'deadline' : 'other';
       const clock = times(segment);
@@ -288,7 +306,7 @@
     else reasons.push(...calendar.validateEvent(event).reasons);
     return reasons.length ? { valid: false, reasons } : { valid: true, reasons: [], event };
   }
-  const api = { normalisePost, extractSuggestions, isReviewStale, validateReview };
+  const api = { normalisePost, extractSuggestions, isReviewStale, validateReview, isClearExam };
   root.UmSpecAnnouncements = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(globalThis);

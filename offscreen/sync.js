@@ -34,8 +34,11 @@
     for (const [index, course] of courses.entries()) {
       signal.throwIfAborted();
       progress({ course: index + 1, courses: courses.length, name: course.fullName });
-      const html = await page(ORIGIN + '/course/view.php?id=' + encodeURIComponent(course.id), signal);
-      const { items } = scan.parseCourseActivitiesFromHTML(html, course, DOMParser);
+      // Sections shown on pages of their own (one section per page, tiles, folded flexsections) are read too.
+      const { items, title } = await scan.scanCourse(course, url => page(url, signal), DOMParser);
+      // A course chosen after the last Drive sync may arrive without its name; the course page supplies it.
+      if (!course.fullName && title) Object.assign(course, { fullName: title, folderName: scan.formatCourseFolder(title, '') });
+      for (const item of items) if (!item.courseName) Object.assign(item, { courseName: course.fullName, courseFolder: course.folderName });
       for (const item of items) {
         signal.throwIfAborted();
         // Same rules as the Spectrum tab's Drive scan: one unreadable item is counted and skipped.
