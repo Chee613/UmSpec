@@ -1,6 +1,6 @@
 # Privacy Policy for UM Spec
 
-Last updated: 23 November 2026 (version 2.1.0).
+Last updated: 7 December 2026 (version 2.2.0).
 
 UM Spec helps Universiti Malaya students export and organise selected SPeCTRUM course content. Features are optional and process different data as described below.
 

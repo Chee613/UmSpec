@@ -1,18 +1,16 @@
-# Chrome Web Store release: 2.1.0
+# Chrome Web Store release: 2.2.0
 
 Upload `umspec-release.zip`, built with `python scripts/build_release_zip.py`. The build removes the development `key` field from `manifest.json`; the store keeps the published extension ID.
 
 ## What's new (for the "What's new" box)
 
-- **Planner**: calendar, list, timetable and materials views, with a sync status panel and this week's numbers at the top.
-- **Background Drive sync**: after your first sync, updates start when you open Spectrum and keep going after you leave the page.
-- **Tidy Drive**: files sorted into type folders (Lecture Slides, Tutorials, Labs…) and named after their Spectrum title, such as `W04 Normalization.pptx`; older files are renamed in place.
-- **Links Doc per course**: videos, online classes and websites in one clickable Google Doc, limited to your OCC.
-- **Your class group (OCC)**: detected from your groups, attendance and locked items, or typed in once before you sync. Other OCCs' items are hidden on course pages, and their deadlines are marked "not your OCC" in Calendar.
-- **Submission status in Calendar**: each deadline says whether Spectrum still expects a submission.
-- **Read groups with AI** (optional): understands unusual labels such as "G1" or a lecturer's section; only the course structure is sent.
-- **Drive clean-up**: finds duplicate copies UM Spec created and moves them to Drive's trash after you confirm.
-- Fixes: Calendar "401" sync errors, Turnitin pages, broken lecturer links named in the sync message, "Join: https://…" links, expired sign-in detection.
+- **Tests and exams from announcements**: when a lecturer posts a clear test or exam date and time, UM Spec adds it to Google Calendar by itself. Other announcement dates still wait in Review.
+- **More official dates in Calendar**: quiz opening times, Turnitin and other activity deadlines, and lecturers' group events.
+- **Calendar no longer waits for Drive**: dates sync alongside a long file sync instead of after it.
+- **Faster course list**: file counts appear at once on later visits and are refreshed in the background; a first visit checks courses several at a time.
+- **Side panel hub**: the toolbar icon opens the planner beside Spectrum, with one-click setup, flip cards, collapsible course lists and a language menu.
+- **Logo button**: click it to sync; right-click to choose courses.
+- Fixes: dates that were sometimes missed between syncs, and Review now shows each post's real title, soonest first.
 
 ## Permission justifications (Privacy practices tab)
 
