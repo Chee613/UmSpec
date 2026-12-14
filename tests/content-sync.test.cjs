@@ -469,6 +469,17 @@ test('announcement forums are found by the word anywhere in their name', () => {
   assert.equal(sync.announcementForum('Company Website', '/mod/forum/view.php?id=9'), null);
 });
 
+test('announcement posts that name only other OCCs are skipped; the student\'s own, shared and unlabelled ones are kept', () => {
+  const planner = require('../shared/planner-core.js');
+  const other = (title, text, mine = '3') => sync.forOtherOcc({ title, text }, mine, planner);
+  assert.equal(other('Tutorial OCC 4 moved to Friday', 'The tutorial is on 20 November 2036 at 2:00 PM.'), true);
+  assert.equal(other('Replacement class', 'For OCC 5 and 6 only: 20 November 2036, 10:00 AM.'), true);
+  assert.equal(other('Replacement class', 'OCC 3 and OCC 4: 20 November 2036, 10:00 AM.'), false);
+  assert.equal(other('Makluman Kumpulan 3', 'Kelas ganti pada 20 November 2036.'), false);
+  assert.equal(other('Midterm test', 'The test is on 20 November 2036 from 4:00 PM to 6:00 PM.'), false);
+  assert.equal(other('Tutorial OCC 4 moved', 'Details inside.', null), false, 'nothing is skipped while the student\'s OCC is unknown');
+});
+
 test('a deadline for another OCC is kept in Calendar but labelled as not the student\'s', async () => {
   require('../shared/planner-core.js');
   const event = (id, name, url, action) => ({ id, courseid: 25559, name, eventtype: 'due', modulename: 'assign', timestart: 1794758340, timeduration: 0,
