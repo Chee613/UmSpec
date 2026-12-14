@@ -325,3 +325,52 @@ test('a one-date post takes its time from a labelled Time line in its list of de
     text: 'The test is on 8 December.\nVenue: DK1\nTime: 4:00 PM – 6:00 PM\nBriefing\nTime: 2:00 PM' }));
   assert.equal(unclear.precision, 'date');
 });
+
+test('AI readings are used only when their quote and date check out against the post', () => {
+  const reschedule = { title: 'URGENT: Reschedule WIA2007 Online Test', publishedAt: '2026-12-08T12:22:00+08:00', links: [],
+    text: 'Please be informed that due to campus-wide electricity supply and internet connectivity disruptions, the WIA2007 Test has been rescheduled to next Tuesday, 15 December 2026, at the originally scheduled time. All other instructions remain unchanged.' };
+  const context = [{ title: 'WIA2007 Online Test', start: '2026-12-08T14:00:00+08:00', end: '2026-12-08T15:30:00+08:00' }];
+  const quote = 'rescheduled to next Tuesday, 15 December 2026, at the originally scheduled time';
+  const item = { kind: 'test', title: 'WIA2007 Online Test (rescheduled)', date: '2026-12-15', startTime: null, endTime: null,
+    dateBasis: 'written', timeBasis: 'original', refersTo: 'WIA2007 Online Test', evidence: quote };
+  const now = Date.parse('2026-12-08T13:00:00+08:00');
+  // The rules alone find the date but cannot tell it is a timed test, so it waited in Review.
+  assert.equal(announcements.isClearExam({ ...announcements.extractSuggestions(reschedule)[0], courseId: '1' }), false);
+  const [read] = announcements.readAiItems(reschedule, [item], { context, now });
+  assert.equal(read.aiAuto, true);
+  assert.equal(read.suggestedStart, '2026-12-15T14:00:00+08:00');
+  assert.equal(read.suggestedEnd, '2026-12-15T15:30:00+08:00');
+  assert.equal(read.kind, 'meeting');
+  const review = announcements.validateReview({ ...read, courseId: '1', postId: '2', sourceRevision: 'r', sourceKey: 'announcement:1:2:3',
+    sourceUrl: 'https://spectrum.um.edu.my/mod/forum/discuss.php?d=2#p2' }, { reviewedRevision: 'r' });
+  assert.equal(review.valid, true, review.reasons.join());
+
+  // A quote that is not in the post, or a time the post never gives, is not trusted.
+  assert.deepEqual(announcements.readAiItems(reschedule, [{ ...item, evidence: 'The test is now on 15 December 2026.' }], { context, now }), []);
+  const invented = announcements.readAiItems(reschedule, [{ ...item, timeBasis: 'written', startTime: '14:00', endTime: '15:30' }], { context, now })[0];
+  assert.equal(invented.precision, 'date');
+  assert.equal(invented.suggestedStart, '2026-12-15');
+  assert.equal(invented.kind, 'other');
+  // Without this student's own known date, or with two equally likely ones at different times, the time stays unknown.
+  assert.equal(announcements.readAiItems(reschedule, [item], { now })[0].precision, 'date');
+  const twoSittings = [...context, { title: 'WIA2007 Online Test', start: '2026-12-08T09:00:00+08:00', end: '2026-12-08T10:30:00+08:00' },
+    { title: 'WIA2007 Online Test', start: '2026-12-08T15:00:00+08:00', end: '2026-12-08T16:30:00+08:00' }];
+  assert.equal(announcements.readAiItems(reschedule, [{ ...item, timeBasis: 'original' }], { context: twoSittings.slice(1), now })[0].precision, 'date');
+  // An unrelated known date is not borrowed.
+  assert.equal(announcements.readAiItems(reschedule, [item], { context: [{ title: 'Assignment 2 submission', start: '2026-12-08T14:00:00+08:00', end: '2026-12-08T15:30:00+08:00' }], now })[0].precision, 'date');
+  // A date that is not in the quote waits in Review.
+  assert.equal(announcements.readAiItems(reschedule, [{ ...item, date: '2026-12-16' }], { context, now })[0].aiAuto, false);
+  // Past dates are dropped.
+  assert.deepEqual(announcements.readAiItems(reschedule, [item], { context, now: Date.parse('2026-12-16T00:00:00+08:00') }), []);
+
+  const online = { title: 'Week 10: Synchronous Online Tutorials', publishedAt: '2026-12-12T14:53:00+08:00', links: [],
+    text: 'Dear students,\nPlease be informed that the tutorial classes in Week 10 will be held in synchronous online mode, unless advised separately by our respective lecturers.' };
+  const week = { kind: 'class', title: 'WIA2007 Week 10 tutorials online', date: '2026-12-14', endDate: '2026-12-18', dateBasis: 'week',
+    timeBasis: 'none', evidence: 'the tutorial classes in Week 10 will be held in synchronous online mode' };
+  const [weekly] = announcements.readAiItems(online, [week], { now: Date.parse('2026-12-12T15:00:00+08:00') });
+  assert.deepEqual([weekly.precision, weekly.suggestedStart, weekly.suggestedEnd, weekly.kind, weekly.aiAuto], ['date', '2026-12-14', '2026-12-19', 'other', true]);
+  assert.match(weekly.evidence, /worked out from the week number/);
+  // A week placed far from the posting date, or spanning more than a week, is not accepted.
+  assert.deepEqual(announcements.readAiItems(online, [{ ...week, date: '2027-02-01', endDate: '2027-02-05' }]), []);
+  assert.deepEqual(announcements.readAiItems(online, [{ ...week, endDate: '2026-12-25' }]), []);
+});
