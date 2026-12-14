@@ -4,7 +4,7 @@ Upload `umspec-release.zip`, built with `python scripts/build_release_zip.py`. T
 
 ## What's new (for the "What's new" box)
 
-- **Tests and exams from announcements**: when a lecturer posts a clear test or exam date and time, UM Spec adds it to Google Calendar by itself. Other announcement dates still wait in Review.
+- **Dates from announcements**: tests, reschedules and class changes that a lecturer announces go to Google Calendar by themselves. AI announcement reading (on by default, can be turned off) reads posts the built-in rules cannot; every AI answer is checked against the post first. Anything unclear waits in Review.
 - **More official dates in Calendar**: quiz opening times, Turnitin and other activity deadlines, and lecturers' group events.
 - **Calendar no longer waits for Drive**: dates sync alongside a long file sync instead of after it.
 - **Faster course list**: file counts appear at once on later visits and are refreshed in the background; a first visit checks courses several at a time.
@@ -29,7 +29,7 @@ Upload `umspec-release.zip`, built with `python scripts/build_release_zip.py`. T
 
 **Remote code:** No. All extension code is bundled.
 
-**Data use disclosures:** course content and dates are sent only to the student's own Google Drive/Calendar after they connect. Optional AI features (proforma analysis, Read groups with AI) send course documents or course structure to the UM Spec proxy and Google Gemini after an in-product disclosure. No analytics, no advertising, no sale of data. Privacy policy URL: `https://chee613.github.io/UmSpec/privacy.html` (built from `PRIVACY.md`). Homepage URL: `https://chee613.github.io/UmSpec/`. These are the same pages Google's OAuth verification checks.
+**Data use disclosures:** course content and dates are sent only to the student's own Google Drive/Calendar after they connect. AI announcement reading (on by default, can be turned off in Settings → Calendar) sends course announcement posts and the course's known dates to the UM Spec proxy and Google Gemini. Optional AI features (proforma analysis, Read groups with AI) send course documents or course structure there after an in-product disclosure. No analytics, no advertising, no sale of data. Privacy policy URL: `https://chee613.github.io/UmSpec/privacy.html` (built from `PRIVACY.md`). Homepage URL: `https://chee613.github.io/UmSpec/`. These are the same pages Google's OAuth verification checks.
 
 ## Before you submit
 

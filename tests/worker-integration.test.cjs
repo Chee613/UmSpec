@@ -17,7 +17,8 @@ const record = {
   meetingUrl: null, status: 'confirmed', sourceRevision: 'rev1', reminderMinutes: [1440, 60]
 };
 let sequence = 0;
-function environment(t, { loseCalendarReply = false, hideCalendars = false, sourceBytes = 'source bytes', visibilityFailures = 0 } = {}) {
+function environment(t, { loseCalendarReply = false, hideCalendars = false, sourceBytes = 'source bytes', visibilityFailures = 0, announcementAI = null } = {}) {
+  const aiCalls = [];
   let stored = {}, token = 'integration-token-' + ++sequence;
   const users = new Map([[token, { sub: 'sub-one', email: 'one@example.test' }]]);
   const calendars = new Map(), events = new Map(), eventPosts = [], calendarPosts = [], files = new Map();
@@ -44,6 +45,10 @@ function environment(t, { loseCalendarReply = false, hideCalendars = false, sour
   globalThis.fetch = async (value, options = {}) => {
     const url = new URL(value), method = options.method || 'GET';
     const reply = (status, body = {}) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+    if (url.hostname === 'umspec-ai.tankeat0613.workers.dev') {
+      aiCalls.push(JSON.parse(options.body));
+      return announcementAI ? reply(200, announcementAI(JSON.parse(options.body))) : reply(503, { error: 'AI offline' });
+    }
     if (url.origin === 'https://spectrum.um.edu.my') {
       assert.equal(options.credentials, 'include');
       const response = new Response(sourceBytes, { headers: { 'Content-Type': 'application/pdf' } });
@@ -132,7 +137,7 @@ function environment(t, { loseCalendarReply = false, hideCalendars = false, sour
     return reply(200, body);
   };
   return {
-    state: () => stored.umspecState, eventPosts, calendarPosts, calendarList, visibilityPatches, visibilityChecks, files, closeTab: id => closedTabs.add(id),
+    state: () => stored.umspecState, aiCalls, eventPosts, calendarPosts, calendarList, visibilityPatches, visibilityChecks, files, closeTab: id => closedTabs.add(id),
     snapshotAtCalendarPost: () => snapshotAtCalendarPost,
     restore: snapshot => { stored = { umspecState: structuredClone(snapshot) }; },
     showCalendars: () => { hideCalendars = false; },
@@ -703,12 +708,22 @@ async function pendingFile(env) {
 test('active and parked uploads block scope changes and keep their empty placeholder recoverable', async t => {
   const env = environment(t), original = await pendingFile(env);
   await send({ type: 'PAUSE_SYNC' });
-  for (const settings of [{ courseIds: ['123', '456'] }, { archiveId: '2027 Semester 2' }, { videoPolicy: 'include' }]) {
+  for (const settings of [{ courseIds: ['123', '456'] }, { archiveId: '2027 Semester 2' }]) {
     const result = await send({ type: 'SAVE_SETTINGS', settings });
     assert.equal(result.ok, false, JSON.stringify(result));
     assert.equal(result.error.code, 'UPLOAD_IN_PROGRESS');
     assert.equal(env.state().activeJob.id, original.jobId);
     assert.equal(env.state().activeJob.upload.fileId, original.fileId);
+  }
+  // The Download videos switch is never locked by a half-finished file; the choice applies to the files still waiting.
+  for (const videoPolicy of ['include', 'links']) {
+    const result = await send({ type: 'SAVE_SETTINGS', settings: { videoPolicy } });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(result.data.settings.videoPolicy, videoPolicy);
+    assert.equal(env.state().activeJob.id, original.jobId);
+    assert.equal(env.state().activeJob.upload.fileId, original.fileId);
+    assert.equal(env.state().activeJob.scopeChanged, false);
+    assert.equal(env.state().activeJob.binding.settings.videoPolicy, videoPolicy);
   }
   const settings = env.state().bindings[original.bindingHash].settings;
   assert.deepEqual(settings.courseIds, ['123']);
@@ -1383,4 +1398,66 @@ test('course file lists are saved per Spectrum account, only from Spectrum pages
   for (const userId of ['22', '33', '44']) await send({ type: 'COURSE_CACHE_PUT', userId, courses: { 5: { items } } });
   assert.deepEqual((await send({ type: 'COURSE_CACHE_GET', userId: '11' })).data, {});
   assert.equal(Object.keys((await send({ type: 'COURSE_CACHE_GET', userId: '22' })).data).length, 1);
+});
+
+test('AI announcement reading puts a reschedule at the original time and a week of online classes on Calendar', async t => {
+  // The two posts are the WIA2007 ones from December 2026, moved ten years ahead so they stay in the future.
+  const answers = {
+    30: [{ kind: 'test', title: 'WIA2007 Online Test (rescheduled)', date: '2036-12-16', startTime: '14:00', endTime: '15:30',
+      dateBasis: 'written', timeBasis: 'context', contextIndex: 0, note: 'Moved because of the power cut.',
+      evidence: 'the WIA2007 Test has been rescheduled to next Tuesday, 16 December 2036, at the originally scheduled time.' }],
+    31: [{ kind: 'class', title: 'WIA2007 Week 10 tutorials online', date: '2036-12-15', endDate: '2036-12-19', dateBasis: 'week',
+      timeBasis: 'none', evidence: 'the tutorial classes in Week 10 will be held in synchronous online mode' }]
+  };
+  const env = environment(t, { announcementAI: body => ({ posts: Object.fromEntries(body.posts.map(post => [post.postId, { items: answers[post.postId] || [] }])) }) });
+  await connectCalendar();
+  const jobId = await beginCalendar();
+  await send({ type: 'CALENDAR_STEP', jobId });
+  await send({ type: 'CALENDAR_STEP', jobId });
+  const previous = globalThis.UmSpecCalendar, written = [];
+  t.after(() => { globalThis.UmSpecCalendar = previous; });
+  globalThis.UmSpecCalendar = { ...previous, syncEvent: async (binding, event, persist) => { written.push(event); return previous.syncEvent(binding, event, persist); } };
+  const original = { ...record, sourceKey: 'moodle:course:123:event:test', title: 'WIA2007 Online Test', start: '2036-12-09T14:00:00+08:00', end: '2036-12-09T15:30:00+08:00' };
+  const binding = env.state().bindings[Object.keys(env.state().bindings).find(hash => env.state().bindings[hash].calendarId)];
+  binding.dateScan = { courseIds: ['123'], records: [original], complete: true, completedAt: Date.now() };
+  await chrome.storage.local.set({ umspecState: env.state() });
+  const base = announcementPost();
+  const posts = [
+    { ...base, postId: '30', sourceUrl: 'https://spectrum.um.edu.my/mod/forum/discuss.php?d=30#p30', title: 'URGENT: Reschedule WIA2007 Online Test',
+      publishedAt: '2036-12-09T12:22:00+08:00',
+      text: 'Please be informed that due to campus-wide electricity supply and internet connectivity disruptions, the WIA2007 Test has been rescheduled to next Tuesday, 16 December 2036, at the originally scheduled time. All other instructions remain unchanged.' },
+    { ...base, postId: '31', sourceUrl: 'https://spectrum.um.edu.my/mod/forum/discuss.php?d=31#p31', title: 'Week 10: Synchronous Online Tutorials',
+      publishedAt: '2036-12-13T14:53:00+08:00',
+      text: 'Dear students,\nPlease be informed that the tutorial classes in Week 10 will be held in synchronous online mode, unless advised separately by our respective lecturers.' }
+  ];
+  const queued = await send({ type: 'QUEUE_ANNOUNCEMENTS', posts, complete: true });
+  assert.equal(queued.ok, true, JSON.stringify(queued));
+  assert.equal(env.aiCalls.length, 1, 'one request reads both posts of the course');
+  assert.equal(env.aiCalls[0].context[0].title, 'WIA2007 Online Test', 'the known test time is sent so "the original time" can be found');
+  assert.deepEqual(written.map(event => [event.title, event.precision, event.start, event.end]), [
+    ['WIA2007 Online Test (rescheduled)', 'instant', '2036-12-16T14:00:00+08:00', '2036-12-16T15:30:00+08:00'],
+    ['WIA2007 Week 10 tutorials online', 'date', '2036-12-15', '2036-12-20']
+  ]);
+  assert.match(written[1].description, /worked out from the week number/);
+  assert.deepEqual(queued.data.candidates, [], 'the rules\' unclear suggestions leave Review');
+  const again = await send({ type: 'QUEUE_ANNOUNCEMENTS', posts, complete: true });
+  assert.equal(again.ok, true);
+  assert.equal(env.aiCalls.length, 1, 'a post is read once per revision');
+  assert.equal(written.length, 2);
+});
+
+test('AI announcement reading falls back to Review when the service fails, and can be turned off', async t => {
+  const env = environment(t);
+  await connectCalendar();
+  const post = { ...announcementPost(), title: 'Class moved', text: 'Class moves to next Friday at 3pm.' };
+  const failed = await send({ type: 'QUEUE_ANNOUNCEMENTS', posts: [post], complete: true });
+  assert.equal(failed.ok, true, JSON.stringify(failed));
+  assert.equal(env.aiCalls.length, 1);
+  assert.equal(failed.data.candidates.length, 1, 'the rules\' suggestion waits in Review');
+  assert.equal((await send({ type: 'QUEUE_ANNOUNCEMENTS', posts: [post], complete: true })).ok, true);
+  assert.equal(env.aiCalls.length, 2, 'a failed read is tried again on the next pass');
+  assert.equal((await send({ type: 'GET_STATUS' })).data.settings.announcementAI, true, 'AI reading is on by default');
+  assert.equal((await send({ type: 'SAVE_SETTINGS', settings: { announcementAI: false } })).ok, true);
+  await send({ type: 'QUEUE_ANNOUNCEMENTS', posts: [{ ...post, postId: '40', sourceUrl: 'https://spectrum.um.edu.my/mod/forum/discuss.php?d=40#p40' }], complete: true });
+  assert.equal(env.aiCalls.length, 2, 'nothing is sent once it is turned off');
 });

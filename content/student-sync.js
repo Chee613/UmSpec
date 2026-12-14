@@ -465,7 +465,7 @@
           update('Reading official dates…', ++months + ' of 6 calendar months checked.', Math.round(months / 6 * 40));
         });
         signal.throwIfAborted();
-        update('Reading course announcements…', 'Scanning selected courses locally. Your files can keep exporting.', 40);
+        update('Reading course announcements…', 'Reading posts in your selected courses. Your files can keep exporting.', 40);
         const scan = await discoverAnnouncements(courseIds, signal, sameScope ? prior.announcementCursor : null, item => {
           if (item.courseComplete) courses++;
           update('Reading course announcements…', courses + ' of ' + courseIds.length + ' courses checked · ' + item.posts + ' posts read.', 40 + Math.round(courses / courseIds.length * 50));
@@ -652,7 +652,7 @@
     if (warning) throw fail('PARTIAL_SCAN', warning + ' Previously synced dates were retained.');
   }
   async function runAnnouncements(signal) {
-    messageText('Reading selected-course announcements locally…');
+    messageText('Reading selected-course announcements…');
     const scan = await discoverAnnouncements(status.settings.courseIds, signal, status.announcementCursor);
     signal.throwIfAborted();
     await command({ type: 'QUEUE_ANNOUNCEMENTS', posts: scan.posts, complete: scan.complete, cursor: scan.cursor });
@@ -833,6 +833,7 @@
     const evidence = node('p', candidate.evidence, 'umspec-evidence'); evidence.title = candidate.evidence; row.append(evidence);
     row.append(externalLink('Read announcement', candidate.sourceUrl));
     if (candidate.reason === 'inferred_year') row.append(node('p', 'The post gave no year, so it was taken from the posting date. Check it before saving.', 'umspec-helper'));
+    if (candidate.reason === 'ai') row.append(node('p', 'Read by UM Spec AI, which could not confirm every detail from the post. Check it before saving.', 'umspec-helper'));
     if (candidate.meetingUrl) row.append(externalLink('Meeting link', candidate.meetingUrl));
     if (candidate.cancellationSuggested) row.append(node('p', 'Possible cancellation. Check the existing event in Google Calendar.'));
     const tablist = node('div', null, 'umspec-subtabs'); tablist.setAttribute('role', 'tablist'); tablist.setAttribute('aria-label', 'Review fields');
@@ -972,6 +973,7 @@
       setValue('[name="autoSync"]', settings.autoSync, true);
       setValue('[name="calendarEnabled"]', settings.calendarEnabled, true);
       setValue('[name="announcementScanning"]', settings.announcementScanning, true);
+      setValue('[name="announcementAI"]', settings.announcementAI !== false, true);
       setValue('[name="reminders"]', reminderValue);
     }
     panel.querySelector('[name="autoSync"]').disabled = saving || !linked('drive') || !driveSyncedOnce(status);
@@ -1057,9 +1059,10 @@
       <section id="umspec-settings-calendar" data-settings-view="calendar" role="tabpanel" hidden>
         <h3 class="umspec-provider-heading"><img src="${runtimeIcon('icons/google-calendar.svg')}" alt="" width="28" height="28">Calendar preferences</h3>
         <label class="umspec-setting-row"><span><strong>Sync official dates</strong><small>Use your dedicated UM Spec calendar.</small></span><span class="umspec-switch"><input type="checkbox" name="calendarEnabled"><span class="umspec-slider" aria-hidden="true"></span></span></label>
-        <label class="umspec-setting-row"><span><strong>Check announcement dates</strong><small>Clear test and exam dates are added; check the rest in Dates.</small></span><span class="umspec-switch"><input type="checkbox" name="announcementScanning"><span class="umspec-slider" aria-hidden="true"></span></span></label>
+        <label class="umspec-setting-row"><span><strong>Check announcement dates</strong><small>Dates the post states clearly are added; check the rest in Dates.</small></span><span class="umspec-switch"><input type="checkbox" name="announcementScanning"><span class="umspec-slider" aria-hidden="true"></span></span></label>
+        <label class="umspec-setting-row"><span><strong>AI announcement reading</strong><small>Sends new announcement posts to UM Spec's AI service to catch reschedules and class changes.</small></span><span class="umspec-switch"><input type="checkbox" name="announcementAI"><span class="umspec-slider" aria-hidden="true"></span></span></label>
         <div class="umspec-sync-fields"><label>Remind me<select name="reminders"><option value="1440,60">1 day and 1 hour before</option><option value="1440">1 day before</option><option value="60">1 hour before</option><option value="">No reminders</option></select></label></div>
-        <p class="umspec-helper">Use Dates → Analyse dates to check selected courses. Clear test and exam dates are added to Calendar; other announcement dates wait in Review.</p>
+        <p class="umspec-helper">Use Dates → Analyse dates to check selected courses. Dates an announcement states clearly are added to Calendar; anything unclear waits in Review.</p>
       </section>
       <section id="umspec-settings-about" data-settings-view="about" role="tabpanel" hidden><h3>Account & extras</h3><p data-sync-account></p>
         <div class="umspec-cleanup" data-cleanup><h4>Drive clean-up</h4><p class="umspec-helper" data-cleanup-text>Find extra copies of files UM Spec uploaded more than once. Files you added yourself are never touched.</p><ul data-cleanup-list hidden></ul><div class="umspec-sync-actions"><button type="button" data-cleanup-find>Find duplicates</button><button type="button" data-cleanup-apply hidden>Move to Drive trash</button></div></div></section>
@@ -1085,7 +1088,7 @@
     dates.innerHTML = `<div class="umspec-dates-heading"><h3>Your dates</h3><button type="button" data-sync-now>Analyse dates</button></div>
       <p class="umspec-dates-summary" data-dates-summary></p>
       <p class="umspec-calendar-feedback" data-calendar-feedback></p>
-      <section class="umspec-date-analysis" data-date-analysis hidden aria-label="Date analysis"><div class="umspec-analysis-titlebar"><strong>DATE SCANNER.EXE</strong><span>UM SPEC</span></div><div class="umspec-analysis-body"><div class="umspec-analysis-copy"><strong data-date-stage role="status">Reading official dates…</strong><button type="button" data-date-stop>Stop</button></div><p data-date-detail></p><canvas id="umspec-date-runner-canvas" width="640" height="90" aria-label="Dino running past cactus while dates are checked"></canvas><span data-date-score hidden></span><div class="umspec-analysis-meter" role="progressbar" aria-label="Date analysis progress" aria-valuemin="0" aria-valuemax="100"><span data-date-meter></span></div><p class="umspec-analysis-caption">Runs locally while your files export. Clear test and exam dates go to Calendar; the rest wait in Review.</p></div></section>
+      <section class="umspec-date-analysis" data-date-analysis hidden aria-label="Date analysis"><div class="umspec-analysis-titlebar"><strong>DATE SCANNER.EXE</strong><span>UM SPEC</span></div><div class="umspec-analysis-body"><div class="umspec-analysis-copy"><strong data-date-stage role="status">Reading official dates…</strong><button type="button" data-date-stop>Stop</button></div><p data-date-detail></p><canvas id="umspec-date-runner-canvas" width="640" height="90" aria-label="Dino running past cactus while dates are checked"></canvas><span data-date-score hidden></span><div class="umspec-analysis-meter" role="progressbar" aria-label="Date analysis progress" aria-valuemin="0" aria-valuemax="100"><span data-date-meter></span></div><p class="umspec-analysis-caption">Runs while your files export. Clear dates go to Calendar; the rest wait in Review.</p></div></section>
       <nav class="umspec-subtabs" role="tablist" aria-label="Dates"><button type="button" role="tab" data-dates-tab="upcoming" aria-controls="umspec-dates-upcoming">Upcoming</button><button type="button" role="tab" data-dates-tab="review" aria-controls="umspec-dates-review">Review<span data-review-count></span></button><button type="button" role="tab" data-dates-tab="recent" aria-controls="umspec-dates-recent">Recent</button></nav>
       <section id="umspec-dates-upcoming" data-dates-view="upcoming" role="tabpanel" data-sync-upcoming></section><section id="umspec-dates-review" data-dates-view="review" role="tabpanel" data-sync-reviews hidden></section><section id="umspec-dates-recent" data-dates-view="recent" role="tabpanel" data-sync-changes hidden></section>`;
     wireTabs(dates, 'dates');
@@ -1099,6 +1102,7 @@
         autoSync: panel.querySelector('[name="autoSync"]').checked,
         calendarEnabled: panel.querySelector('[name="calendarEnabled"]').checked,
         announcementScanning: panel.querySelector('[name="announcementScanning"]').checked,
+        announcementAI: panel.querySelector('[name="announcementAI"]').checked,
         reminderMinutes: text ? text.split(',').map(Number) : [], courseIds: exporter().selectedCourses().map(course => String(course.id)) };
       panel._saving = true; renderPanel();
       try {

@@ -306,7 +306,86 @@
     else reasons.push(...calendar.validateEvent(event).reasons);
     return reasons.length ? { valid: false, reasons } : { valid: true, reasons: [], event };
   }
-  const api = { normalisePost, extractSuggestions, isReviewStale, validateReview, isClearExam };
+  // ---------- AI reading ----------
+  // The AI service reads what the rules above cannot. Its answer is only a proposal: every item must quote the post word
+  // for word, and its date must be found again in that quote (or in a known course date it points to) before the item
+  // may go to Calendar by itself. Times are kept only when written in the quote or copied from that known date.
+  const AI_BACKEND = 'https://umspec-ai.tankeat0613.workers.dev/api/v1/announcements/read';
+  const plain = value => clean(value).toLowerCase().replace(/[‘’]/g, "'").replace(/[“”]/g, '"')
+    .replace(/[‐-―]/g, '-').replace(/\s+/g, ' ');
+  function malaysia(stamp) {
+    if (typeof stamp !== 'string') return null;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(stamp)) return validDate(stamp) ? { date: stamp, time: null } : null;
+    const ms = Date.parse(stamp);
+    if (!Number.isFinite(ms)) return null;
+    const iso = new Date(ms + 8 * 3600000).toISOString();
+    return { date: iso.slice(0, 10), time: iso.slice(11, 16) };
+  }
+  const dayAfter = date => new Date(Date.parse(date + 'T00:00:00Z') + 86400000).toISOString().slice(0, 10);
+  const daysBetween = (from, to) => (Date.parse(to + 'T00:00:00Z') - Date.parse(from + 'T00:00:00Z')) / 86400000;
+  const clockText = value => { const [h, m] = value.split(':').map(Number); return (h % 12 || 12) + ':' + pad(m) + (h < 12 ? ' AM' : ' PM'); };
+  const AI_KINDS = { test: 'meeting', class: 'meeting', deadline: 'deadline', notice: 'other', cancelled: 'other' };
+  function readAiItems(post, items, options = {}) {
+    if (!post || !Array.isArray(items)) return [];
+    const source = plain(post.title + ' ' + post.text), context = Array.isArray(options.context) ? options.context : [];
+    const posted = timestamp(post.publishedAt) ? malaysia(post.publishedAt).date : null;
+    const links = Array.isArray(post.links) ? post.links.map(httpsUrl).filter(Boolean) : [];
+    const link = links.map(meetingUrl).find(Boolean) || null;
+    const out = [];
+    for (const item of items.slice(0, 5)) {
+      const quote = clean(item?.evidence).slice(0, 400), date = String(item?.date || '');
+      if (quote.length < 6 || !source.includes(plain(quote)) || !validDate(date)) continue;
+      const known = Number.isInteger(item.contextIndex) ? context[item.contextIndex] : null;
+      const knownStart = known ? malaysia(known.start) : null;
+      const knownEnd = known?.end ? malaysia(known.end) : null;
+      let endDate = validDate(String(item.endDate || '')) && item.endDate > date && daysBetween(date, item.endDate) <= 13 ? item.endDate : null;
+      // Written, relative and known dates are checked again here; a teaching week ("Week 10") cannot be, so it is
+      // accepted only as a span of at most a week that starts soon after the post and is labelled as worked out.
+      let checked = false, fromWeek = false;
+      if (item.dateBasis === 'written') checked = explicitDates(quote, post.publishedAt).some(entry => entry.date === date);
+      else if (item.dateBasis === 'relative') checked = relativeDate(quote, post.publishedAt).date === date;
+      else if (item.dateBasis === 'context') checked = knownStart?.date === date;
+      else if (item.dateBasis === 'week') {
+        fromWeek = Boolean(posted) && /\b(?:week|minggu)\s*\d{1,2}\b/i.test(quote) && daysBetween(posted, date) >= -1 &&
+          daysBetween(posted, date) <= 21 && (!endDate || daysBetween(date, endDate) <= 6);
+        if (!fromWeek) continue;
+      }
+      const written = times(quote).map(entry => entry.value && entry.value.slice(0, 5)).filter(Boolean);
+      const timeFrom = (value, knownTime) => typeof value === 'string' && /^\d{2}:\d{2}$/.test(value) &&
+        (item.timeBasis === 'written' ? written.includes(value) : item.timeBasis === 'context' && knownTime === value) ? value : null;
+      const startTime = endDate ? null : timeFrom(item.startTime, knownStart?.time);
+      const endTime = startTime ? timeFrom(item.endTime, knownEnd && knownEnd.date === knownStart?.date ? knownEnd.time : null) : null;
+      let kind = AI_KINDS[item.kind] || 'other', title = clean(item.title).slice(0, 200) || clean(post.title).slice(0, 200);
+      let start, end;
+      if (startTime && endTime && endTime > startTime) { start = `${date}T${startTime}:00+08:00`; end = `${date}T${endTime}:00+08:00`; }
+      else if (startTime && kind === 'deadline') { start = `${date}T${startTime}:00+08:00`; end = null; }
+      else {
+        // Without a known end a class or test is kept as an all-day entry that names its start time.
+        start = date; end = dayAfter(endDate || date);
+        if (kind === 'meeting') kind = 'other';
+        if (startTime) title = (title + ' (' + clockText(startTime) + ')').slice(0, 220);
+      }
+      const note = clean(item.note).slice(0, 200);
+      const evidence = [note, '"' + quote + '"', fromWeek ? 'The dates were worked out from the week number; check the announcement if unsure.' : '',
+        'Read by UM Spec AI from the announcement "' + clean(post.title).slice(0, 200) + '".'].filter(Boolean).join('\n');
+      const suggestion = { title, kind, suggestedStart: start, suggestedEnd: end, precision: start.length > 10 ? 'instant' : 'date',
+        meetingUrl: link, evidence, linkedActivityUrl: null, reason: 'ai', cancellationSuggested: item.kind === 'cancelled',
+        aiAuto: checked || fromWeek };
+      if (Number.isFinite(options.now) && isPast(suggestion, options.now)) continue;
+      out.push(suggestion);
+    }
+    return out;
+  }
+  async function requestAiReading(body, fetcher = root.fetch.bind(root)) {
+    const response = await fetcher(AI_BACKEND, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body), signal: AbortSignal.timeout(45000) });
+    const data = await response.json().catch(() => null);
+    if (!response.ok || !data || typeof data.posts !== 'object') {
+      throw Object.assign(new Error(data?.error || 'AI announcement reading failed (' + response.status + ').'), { code: 'AI_FAILED' });
+    }
+    return data.posts;
+  }
+  const api = { normalisePost, extractSuggestions, isReviewStale, validateReview, isClearExam, readAiItems, requestAiReading, AI_BACKEND };
   root.UmSpecAnnouncements = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(globalThis);

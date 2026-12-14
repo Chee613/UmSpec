@@ -12,7 +12,7 @@ if (typeof importScripts === 'function') {
   const announcements = () => dep('UmSpecAnnouncements', '../shared/announcement-core.js');
   const error = (code, message) => Object.assign(new Error(message), { code });
   const defaults = () => ({
-    mode: 'zip', autoSync: true, calendarEnabled: true, announcementScanning: true,
+    mode: 'zip', autoSync: true, calendarEnabled: true, announcementScanning: true, announcementAI: true,
     archiveId: '', courseIds: [], videoPolicy: 'include', reminderMinutes: [1440, 60]
   });
   const freshState = () => ({
@@ -114,7 +114,7 @@ if (typeof importScripts === 'function') {
     if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw error('INVALID_SETTINGS', 'Invalid settings.');
     const result = { ...current };
     for (const [key, value] of Object.entries(patch)) {
-      if (['autoSync', 'calendarEnabled', 'announcementScanning'].includes(key) && typeof value === 'boolean') result[key] = value;
+      if (['autoSync', 'calendarEnabled', 'announcementScanning', 'announcementAI'].includes(key) && typeof value === 'boolean') result[key] = value;
       else if (key === 'mode' && ['zip', 'drive'].includes(value)) result.mode = value;
       else if (key === 'videoPolicy' && ['links', 'include'].includes(value)) result.videoPolicy = value;
       else if (key === 'archiveId' && typeof value === 'string' && value.length <= 80 && !/[\x00-\x1f/\\]/.test(value)) result.archiveId = value.trim();
@@ -145,9 +145,16 @@ if (typeof importScripts === 'function') {
     job.error = null;
   }
   const jobField = feature => feature === 'drive' ? 'activeJob' : 'calendarJob';
+  // The video choice is not part of a Drive job's scope: it can change at any time and applies to the files still
+  // waiting, so a half-finished upload never locks the Download videos switch.
   function scopeKey(settings, feature) {
     const courses = [...settings.courseIds].sort();
-    return JSON.stringify(feature === 'drive' ? [settings.archiveId, courses, settings.videoPolicy] : [courses]);
+    return JSON.stringify(feature === 'drive' ? [settings.archiveId, courses] : [courses]);
+  }
+  function driveKey(key) {
+    // Jobs saved by older versions also recorded the video choice as a third entry.
+    try { const parsed = JSON.parse(key); return Array.isArray(parsed) && parsed.length === 3 ? JSON.stringify(parsed.slice(0, 2)) : key; }
+    catch { return key; }
   }
   function calendarScopeKey(binding, useDateScan) {
     if (!useDateScan) return scopeKey(binding.settings, 'calendar');
@@ -158,7 +165,8 @@ if (typeof importScripts === 'function') {
       binding.settings.calendarEnabled, binding.settings.reminderMinutes]);
   }
   function scopeMatches(job, binding, feature) {
-    const key = job.scopeKey ?? (feature === 'drive' && job.binding?.settings ? scopeKey(job.binding.settings, feature) : null);
+    let key = job.scopeKey ?? (feature === 'drive' && job.binding?.settings ? scopeKey(job.binding.settings, feature) : null);
+    if (feature === 'drive' && typeof key === 'string') key = driveKey(key);
     return key === (feature === 'calendar' ? calendarScopeKey(binding, job.useDateScan === true) : scopeKey(binding.settings, feature));
   }
   function pauseForScope(job, binding, feature) {
@@ -209,7 +217,7 @@ if (typeof importScripts === 'function') {
   // post was read moments ago, so its revision is current. Anything unclear, or a Calendar refusal, stays in Review.
   async function autoAddExams(state, binding, tabId) {
     if (!binding.settings.calendarEnabled || !binding.calendarId) return;
-    const clear = Object.values(binding.candidates).filter(c => ['pending', 'stale'].includes(c.state) && announcements().isClearExam(c));
+    const clear = Object.values(binding.candidates).filter(c => ['pending', 'stale'].includes(c.state) && (announcements().isClearExam(c) || c.aiAuto === true));
     if (!clear.length) return;
     try { await authorise(state, tabId, binding, 'calendar'); } catch { return; }
     const accept = candidate => Object.assign(candidate, { state: 'accepted', acceptedRevision: candidate.sourceRevision, evidence: '', autoAdded: true });
@@ -233,7 +241,47 @@ if (typeof importScripts === 'function') {
       }
     }
   }
-  async function queueAnnouncementPosts(state, binding, posts, courseIds) {
+  const postKey = item => [item.courseId, item.forumId, item.postId].join(':');
+  // Every new or edited announcement is also read by the AI service, which catches what the rules cannot ("next Tuesday
+  // at the originally scheduled time", "Week 10 tutorials are online"). Its answers are checked against the post and the
+  // course's known dates first. A failed call leaves the rules' suggestions in Review, and the post is read next pass.
+  async function aiReadings(binding, posts, now, fresh = []) {
+    const readings = new Map();
+    if (binding.settings.announcementAI === false || !posts.length) return readings;
+    const read = binding.aiRead || {};
+    const decided = new Set(Object.values(binding.candidates).filter(c => ['accepted', 'ignored'].includes(c.state)).map(postKey));
+    const wanted = posts.filter(post => read[postKey(post)] !== post.sourceRevision && !decided.has(postKey(post)));
+    const readCourse = async courseId => {
+      // Known dates from four months before the course's posts to six months after them.
+      const stamps = wanted.filter(post => post.courseId === courseId).map(post => Date.parse(post.publishedAt || '')).filter(Number.isFinite);
+      const from = (stamps.length ? Math.min(...stamps) : now) - 120 * 86400000, to = (stamps.length ? Math.max(...stamps) : now) + 180 * 86400000;
+      const known = new Map();
+      for (const record of [...(binding.dateScan?.records || []), ...fresh, ...Object.values(binding.events || {})]) {
+        const start = Date.parse(record?.start || '');
+        if (String(record?.courseId) === courseId && Number.isFinite(start) && start > from && start < to) known.set(record.sourceKey, record);
+      }
+      const context = [...known.values()].sort((a, b) => Date.parse(a.start) - Date.parse(b.start)).slice(0, 40)
+        .map(record => ({ title: String(record.title || '').slice(0, 160), start: record.start, end: record.end || '' }));
+      const recent = posts.filter(post => post.courseId === courseId).slice(0, 12).map(post => ({ title: post.title.slice(0, 160), publishedAt: post.publishedAt || '' }));
+      const course = wanted.filter(post => post.courseId === courseId);
+      for (let index = 0; index < course.length; index += 20) {
+        const chunk = course.slice(index, index + 20);
+        let answer;
+        try {
+          answer = await announcements().requestAiReading({ courseId, context, recent,
+            posts: chunk.map(post => ({ postId: post.postId, title: post.title, text: post.text, publishedAt: post.publishedAt })) });
+        } catch { continue; }
+        for (const post of chunk) {
+          if (answer?.[post.postId]) readings.set(postKey(post), announcements().readAiItems(post, answer[post.postId].items, { context, now }));
+        }
+      }
+    };
+    // Two courses at a time: a first scan of every course finishes sooner without exceeding the service's quota.
+    const courses = [...new Set(wanted.map(post => post.courseId))];
+    await Promise.all([0, 1].map(async lane => { for (let index = lane; index < courses.length; index += 2) await readCourse(courses[index]); }));
+    return readings;
+  }
+  async function queueAnnouncementPosts(state, binding, posts, courseIds, fresh = []) {
     if (!Array.isArray(posts) || posts.length > 100) throw error('CAPACITY', 'Read announcements in smaller batches.');
     const now = Date.now();
     // Dates that have already passed cannot be added usefully, so they leave the review queue.
@@ -244,10 +292,35 @@ if (typeof importScripts === 'function') {
         candidate.evidence = '';
       }
     }
+    const normalised = [];
     for (const raw of posts) {
       if (!raw || !courseIds.includes(String(raw.courseId))) throw error('INVALID_SOURCE', 'Unselected course.');
-      const post = await announcements().normalisePost(raw);
-      const prior = Object.values(binding.candidates).filter(c => c.postId === post.postId && c.courseId === post.courseId && c.forumId === post.forumId);
+      normalised.push(await announcements().normalisePost(raw));
+    }
+    const readings = await aiReadings(binding, normalised, now, fresh);
+    for (const post of normalised) {
+      // Rule suggestions replaced by an AI reading stay out of every later comparison.
+      const prior = Object.values(binding.candidates).filter(c => c.postId === post.postId && c.courseId === post.courseId && c.forumId === post.forumId && c.state !== 'superseded');
+      const reading = readings.get(postKey(post));
+      if (reading) {
+        binding.aiRead = { ...binding.aiRead, [postKey(post)]: post.sourceRevision };
+        const keys = Object.keys(binding.aiRead);
+        for (const old of keys.slice(0, Math.max(0, keys.length - 1000))) delete binding.aiRead[old];
+      }
+      if (reading?.length) {
+        for (const candidate of prior) if (['pending', 'stale', 'expired'].includes(candidate.state)) Object.assign(candidate, { state: 'superseded', evidence: '' });
+        if (reading.some(item => !item.aiAuto)) addChanges(state, binding, [{ action: 'review', feature: 'announcements',
+          sourceKey: 'announcement:' + postKey(post), sourceRevision: post.sourceRevision, title: post.title.slice(0, 500),
+          reason: 'Read by AI; check the date before adding it' }]);
+        for (const suggestion of reading) {
+          if (Object.values(binding.candidates).filter(c => ['pending', 'stale'].includes(c.state)).length >= 500) throw error('BACKLOG_FULL', 'Review the pending dates before scanning more announcements.');
+          const candidate = { candidateId: crypto.randomUUID(), slotId: crypto.randomUUID(), ...suggestion, courseId: post.courseId, forumId: post.forumId,
+            postId: post.postId, sourceUrl: post.sourceUrl, sourceRevision: post.sourceRevision, state: 'pending', acceptedRevision: null };
+          candidate.sourceKey = 'announcement:' + [post.courseId, post.forumId, post.postId, candidate.slotId].join(':');
+          binding.candidates[candidate.candidateId] = candidate;
+        }
+        continue;
+      }
       if (prior.length && prior.every(c => c.sourceRevision === post.sourceRevision)) continue;
       // Edited posts keep every suggestion so their earlier reviews are reconciled; new posts skip past dates.
       const suggestions = announcements().extractSuggestions(post, prior.length ? {} : { now });
@@ -351,8 +424,11 @@ if (typeof importScripts === 'function') {
     if (message.type === 'SAVE_SETTINGS') {
       const settings = validSettings(message.settings, binding.settings);
       const uploading = [state.activeJob, state.savedJobs.drive[binding.hash]].some(job => job?.bindingHash === binding.hash && !job.done && job.upload != null);
-      if (uploading && scopeKey(settings, 'drive') !== scopeKey(binding.settings, 'drive')) throw error('UPLOAD_IN_PROGRESS', 'Finish or resume the current file before changing semester, courses or video choices.');
+      if (uploading && scopeKey(settings, 'drive') !== scopeKey(binding.settings, 'drive')) throw error('UPLOAD_IN_PROGRESS', 'Finish or resume the current file before changing semester or courses.');
       binding.settings = settings;
+      for (const job of [state.activeJob, state.savedJobs.drive[binding.hash]]) {
+        if (job?.bindingHash === binding.hash && !job.done && job.binding?.settings) job.binding.settings.videoPolicy = settings.videoPolicy;
+      }
       for (const feature of ['drive', 'calendar']) {
         const current = state[jobField(feature)];
         if (current?.bindingHash === binding.hash) pauseForScope(current, binding, feature);
@@ -433,7 +509,7 @@ if (typeof importScripts === 'function') {
       await authorise(state, tabId, binding, 'drive');
       const existing = selectJob(state, 'drive', binding);
       const changed = existing && !scopeMatches(existing, binding, 'drive');
-      if (existing && !existing.done && changed && existing.upload != null) throw error('UPLOAD_IN_PROGRESS', 'Finish or resume the current file before changing semester, courses or video choices.');
+      if (existing && !existing.done && changed && existing.upload != null) throw error('UPLOAD_IN_PROGRESS', 'Finish or resume the current file before changing semester or courses.');
       if (existing && !existing.done && changed && !(message.freshInventory === true && message.retry === true)) throw error('SCOPE_CHANGED', 'Choose Sync now to scan the new course/archive selection.');
       if (existing && !existing.done && !changed) {
         await joinJob(state, existing, tabId, binding);
@@ -579,7 +655,7 @@ if (typeof importScripts === 'function') {
       for (const record of message.records) records.set(record.sourceKey, record);
       if (records.size > 5000) throw error('CAPACITY', 'Too many dates in one scan.');
       await liveContext(state, tabId, binding);
-      await queueAnnouncementPosts(state, binding, message.posts, courseIds);
+      await queueAnnouncementPosts(state, binding, message.posts, courseIds, [...records.values()]);
       // The Dates tab's scan reads the same posts as a sync, so a clear test date goes to Calendar from here too.
       await autoAddExams(state, binding, tabId);
       binding.dateScan = { courseIds, records: structuredClone([...records.values()]), completedAt: Date.now(),

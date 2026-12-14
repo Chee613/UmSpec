@@ -178,3 +178,46 @@ test('course layout: the AI labels G1/Group 1M as OCCs, bad answers are filtered
   const bad = await worker.fetch(new Request('https://umspec.internal/api/v1/course/layout', { method: 'POST', body: JSON.stringify({ courseId: 'x', activities: [] }) }), env);
   assert.equal(bad.status, 400);
 });
+
+test('announcement reading sends the post with known dates, cleans the answer and caches it per post', async t => {
+  const worker = (await import('../backend/cloudflare-worker.js')).default;
+  const store = new Map();
+  const kv = { async get(key, type) { const v = store.get(key); return v === undefined ? null : type === 'json' ? JSON.parse(v) : v; }, async put(key, value) { store.set(key, value); } };
+  const env = { GEMINI_API_KEYS: 'AIzaFake', UMSPEC_CACHE: kv };
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  let calls = 0, prompt = '';
+  globalThis.fetch = async (url, options) => {
+    calls++;
+    prompt = JSON.parse(options.body).contents[0].parts[0].text;
+    return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify({ items: [
+      { kind: 'test', title: 'WIA2007 Online Test (rescheduled)', date: '2026-12-15', startTime: '14:00', endTime: '15:30',
+        dateBasis: 'written', timeBasis: 'context', contextIndex: 0, evidence: 'rescheduled to next Tuesday, 15 December 2026' },
+      { kind: 'party', date: '15/12/2026', evidence: 'bad date' },
+      { kind: 'class', date: '2026-12-14', endDate: '2026-12-18', startTime: '25:00', contextIndex: 7, evidence: 'Week 10 online' }
+    ] }) }] } }] });
+  };
+  const body = { courseId: 1234, courseCode: 'wia2007', posts: [{ postId: 55, title: 'URGENT: Reschedule WIA2007 Online Test',
+    text: 'the WIA2007 Test has been rescheduled to next Tuesday, 15 December 2026, at the originally scheduled time.', publishedAt: '2026-12-08T12:22:00+08:00' }],
+    context: [{ title: 'WIA2007 Online Test', start: '2026-12-08T14:00:00+08:00', end: '2026-12-08T15:30:00+08:00' }, { title: 'bad', start: 'soon' }],
+    recent: [{ title: 'Week 9: Classes in Physical Mode', publishedAt: '2026-12-05T09:00:00+08:00' }] };
+  const send = value => worker.fetch(new Request('https://umspec.internal/api/v1/announcements/read', { method: 'POST', body: JSON.stringify(value) }), env);
+  const first = await (await send(body)).json();
+  const items = first.posts['55'].items;
+  assert.equal(items.length, 2, 'an item without an ISO date is dropped');
+  assert.equal(items[0].contextIndex, 0);
+  assert.deepEqual([items[1].startTime, items[1].contextIndex, items[1].dateBasis], [null, null, 'written'], 'bad times and indexes are cleared');
+  assert.match(prompt, /0 \| WIA2007 Online Test \| 2026-12-08T14:00:00\+08:00/);
+  assert.match(prompt, /Week 9: Classes in Physical Mode/);
+  assert.doesNotMatch(prompt, /\| bad \|/, 'a known date without a valid time is not sent');
+  assert.equal(first.posts['55'].cached, false);
+  const second = await (await send(body)).json();
+  assert.equal(second.posts['55'].cached, true);
+  assert.equal(calls, 1, 'an unchanged post is read once for every student');
+  await send({ ...body, posts: [{ ...body.posts[0], text: body.posts[0].text + ' Edited.' }] });
+  assert.equal(calls, 2, 'an edited post is read again');
+  assert.equal((await send({ courseId: 'x', posts: [] })).status, 400);
+  globalThis.fetch = async () => new Response('down', { status: 500 });
+  const failed = await send({ ...body, posts: [{ ...body.posts[0], postId: 56 }] });
+  assert.equal(failed.status, 502);
+});
