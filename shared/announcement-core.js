@@ -308,8 +308,9 @@
   }
   // ---------- AI reading ----------
   // The AI service reads what the rules above cannot. Its answer is only a proposal: every item must quote the post word
-  // for word, and its date must be found again in that quote (or in a known course date it points to) before the item
-  // may go to Calendar by itself. Times are kept only when written in the quote or copied from that known date.
+  // for word, and its date must be found again in that quote before the item may go to Calendar by itself. Times are
+  // kept only when written in the quote, or, for "at the originally scheduled time", taken from this student's own known
+  // date for the event the AI names; the AI is never sent those dates, so its answer can be shared by the whole course.
   const AI_BACKEND = 'https://umspec-ai.tankeat0613.workers.dev/api/v1/announcements/read';
   const plain = value => clean(value).toLowerCase().replace(/[‘’]/g, "'").replace(/[“”]/g, '"')
     .replace(/[‐-―]/g, '-').replace(/\s+/g, ' ');
@@ -325,6 +326,29 @@
   const daysBetween = (from, to) => (Date.parse(to + 'T00:00:00Z') - Date.parse(from + 'T00:00:00Z')) / 86400000;
   const clockText = value => { const [h, m] = value.split(':').map(Number); return (h % 12 || 12) + ':' + pad(m) + (h < 12 ? ' AM' : ' PM'); };
   const AI_KINDS = { test: 'meeting', class: 'meeting', deadline: 'deadline', notice: 'other', cancelled: 'other' };
+  const FILLER = new Set(['the', 'and', 'for', 'with', 'from', 'this', 'that', 'will', 'has', 'been', 'are', 'was', 'urgent',
+    'reschedule', 'rescheduled', 'postponed', 'new', 'date', 'time', 'opens', 'closes', 'due']);
+  const words = value => new Set(plain(value).split(/[^a-z0-9]+/).filter(word => word.length > 2 && !FILLER.has(word)));
+  // The known timed date that "the original time" means: the one within 60 days of the post sharing most words with what
+  // the AI named (a test also matches a known test or exam). Equally good matches at different times (two class groups'
+  // sittings, say) count as unknown, so a guess between them never reaches Calendar.
+  function originalTimes(item, context, publishedAt) {
+    const wanted = words(item.refersTo || item.title), posted = Date.parse(publishedAt);
+    const matches = [];
+    for (const entry of context) {
+      const start = malaysia(entry?.start), end = entry?.end ? malaysia(entry.end) : null;
+      if (!start?.time || !end?.time || end.date !== start.date || end.time <= start.time) continue;
+      const shared = [...words(entry.title)].filter(word => wanted.has(word)).length;
+      const exam = item.kind === 'test' && examWords.test(String(entry.title || ''));
+      if (!shared && !exam) continue;
+      matches.push({ start: start.time, end: end.time, score: shared + (exam ? 1 : 0),
+        distance: Number.isFinite(posted) ? Math.abs(Date.parse(entry.start) - posted) : 0 });
+    }
+    const near = matches.filter(match => match.distance <= 60 * 86400000);
+    const top = Math.max(0, ...near.map(match => match.score)), best = near.filter(match => match.score === top);
+    if (!best.length || best.some(match => match.start !== best[0].start || match.end !== best[0].end)) return null;
+    return best[0];
+  }
   function readAiItems(post, items, options = {}) {
     if (!post || !Array.isArray(items)) return [];
     const source = plain(post.title + ' ' + post.text), context = Array.isArray(options.context) ? options.context : [];
@@ -335,26 +359,22 @@
     for (const item of items.slice(0, 5)) {
       const quote = clean(item?.evidence).slice(0, 400), date = String(item?.date || '');
       if (quote.length < 6 || !source.includes(plain(quote)) || !validDate(date)) continue;
-      const known = Number.isInteger(item.contextIndex) ? context[item.contextIndex] : null;
-      const knownStart = known ? malaysia(known.start) : null;
-      const knownEnd = known?.end ? malaysia(known.end) : null;
       let endDate = validDate(String(item.endDate || '')) && item.endDate > date && daysBetween(date, item.endDate) <= 13 ? item.endDate : null;
-      // Written, relative and known dates are checked again here; a teaching week ("Week 10") cannot be, so it is
+      // Written and relative dates are checked again here; a teaching week ("Week 10") cannot be, so it is
       // accepted only as a span of at most a week that starts soon after the post and is labelled as worked out.
       let checked = false, fromWeek = false;
       if (item.dateBasis === 'written') checked = explicitDates(quote, post.publishedAt).some(entry => entry.date === date);
       else if (item.dateBasis === 'relative') checked = relativeDate(quote, post.publishedAt).date === date;
-      else if (item.dateBasis === 'context') checked = knownStart?.date === date;
       else if (item.dateBasis === 'week') {
         fromWeek = Boolean(posted) && /\b(?:week|minggu)\s*\d{1,2}\b/i.test(quote) && daysBetween(posted, date) >= -1 &&
           daysBetween(posted, date) <= 21 && (!endDate || daysBetween(date, endDate) <= 6);
         if (!fromWeek) continue;
       }
       const written = times(quote).map(entry => entry.value && entry.value.slice(0, 5)).filter(Boolean);
-      const timeFrom = (value, knownTime) => typeof value === 'string' && /^\d{2}:\d{2}$/.test(value) &&
-        (item.timeBasis === 'written' ? written.includes(value) : item.timeBasis === 'context' && knownTime === value) ? value : null;
-      const startTime = endDate ? null : timeFrom(item.startTime, knownStart?.time);
-      const endTime = startTime ? timeFrom(item.endTime, knownEnd && knownEnd.date === knownStart?.date ? knownEnd.time : null) : null;
+      const writtenTime = value => typeof value === 'string' && /^\d{2}:\d{2}$/.test(value) && written.includes(value) ? value : null;
+      const original = !endDate && item.timeBasis === 'original' ? originalTimes(item, context, post.publishedAt) : null;
+      const startTime = endDate ? null : original ? original.start : item.timeBasis === 'written' ? writtenTime(item.startTime) : null;
+      const endTime = !startTime ? null : original ? original.end : writtenTime(item.endTime);
       let kind = AI_KINDS[item.kind] || 'other', title = clean(item.title).slice(0, 200) || clean(post.title).slice(0, 200);
       let start, end;
       if (startTime && endTime && endTime > startTime) { start = `${date}T${startTime}:00+08:00`; end = `${date}T${endTime}:00+08:00`; }

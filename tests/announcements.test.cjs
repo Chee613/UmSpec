@@ -331,8 +331,8 @@ test('AI readings are used only when their quote and date check out against the 
     text: 'Please be informed that due to campus-wide electricity supply and internet connectivity disruptions, the WIA2007 Test has been rescheduled to next Tuesday, 15 December 2026, at the originally scheduled time. All other instructions remain unchanged.' };
   const context = [{ title: 'WIA2007 Online Test', start: '2026-12-08T14:00:00+08:00', end: '2026-12-08T15:30:00+08:00' }];
   const quote = 'rescheduled to next Tuesday, 15 December 2026, at the originally scheduled time';
-  const item = { kind: 'test', title: 'WIA2007 Online Test (rescheduled)', date: '2026-12-15', startTime: '14:00', endTime: '15:30',
-    dateBasis: 'written', timeBasis: 'context', contextIndex: 0, evidence: quote };
+  const item = { kind: 'test', title: 'WIA2007 Online Test (rescheduled)', date: '2026-12-15', startTime: null, endTime: null,
+    dateBasis: 'written', timeBasis: 'original', refersTo: 'WIA2007 Online Test', evidence: quote };
   const now = Date.parse('2026-12-08T13:00:00+08:00');
   // The rules alone find the date but cannot tell it is a timed test, so it waited in Review.
   assert.equal(announcements.isClearExam({ ...announcements.extractSuggestions(reschedule)[0], courseId: '1' }), false);
@@ -347,10 +347,17 @@ test('AI readings are used only when their quote and date check out against the 
 
   // A quote that is not in the post, or a time the post never gives, is not trusted.
   assert.deepEqual(announcements.readAiItems(reschedule, [{ ...item, evidence: 'The test is now on 15 December 2026.' }], { context, now }), []);
-  const invented = announcements.readAiItems(reschedule, [{ ...item, timeBasis: 'written' }], { context, now })[0];
+  const invented = announcements.readAiItems(reschedule, [{ ...item, timeBasis: 'written', startTime: '14:00', endTime: '15:30' }], { context, now })[0];
   assert.equal(invented.precision, 'date');
   assert.equal(invented.suggestedStart, '2026-12-15');
   assert.equal(invented.kind, 'other');
+  // Without this student's own known date, or with two equally likely ones at different times, the time stays unknown.
+  assert.equal(announcements.readAiItems(reschedule, [item], { now })[0].precision, 'date');
+  const twoSittings = [...context, { title: 'WIA2007 Online Test', start: '2026-12-08T09:00:00+08:00', end: '2026-12-08T10:30:00+08:00' },
+    { title: 'WIA2007 Online Test', start: '2026-12-08T15:00:00+08:00', end: '2026-12-08T16:30:00+08:00' }];
+  assert.equal(announcements.readAiItems(reschedule, [{ ...item, timeBasis: 'original' }], { context: twoSittings.slice(1), now })[0].precision, 'date');
+  // An unrelated known date is not borrowed.
+  assert.equal(announcements.readAiItems(reschedule, [item], { context: [{ title: 'Assignment 2 submission', start: '2026-12-08T14:00:00+08:00', end: '2026-12-08T15:30:00+08:00' }], now })[0].precision, 'date');
   // A date that is not in the quote waits in Review.
   assert.equal(announcements.readAiItems(reschedule, [{ ...item, date: '2026-12-16' }], { context, now })[0].aiAuto, false);
   // Past dates are dropped.

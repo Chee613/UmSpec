@@ -29,7 +29,7 @@ Upload `umspec-release.zip`, built with `python scripts/build_release_zip.py`. T
 
 **Remote code:** No. All extension code is bundled.
 
-**Data use disclosures:** course content and dates are sent only to the student's own Google Drive/Calendar after they connect. AI announcement reading (on by default, can be turned off in Settings → Calendar) sends course announcement posts and the course's known dates to the UM Spec proxy and Google Gemini. Optional AI features (proforma analysis, Read groups with AI) send course documents or course structure there after an in-product disclosure. No analytics, no advertising, no sale of data. Privacy policy URL: `https://chee613.github.io/UmSpec/privacy.html` (built from `PRIVACY.md`). Homepage URL: `https://chee613.github.io/UmSpec/`. These are the same pages Google's OAuth verification checks.
+**Data use disclosures:** course content and dates are sent only to the student's own Google Drive/Calendar after they connect. AI announcement reading (on by default, can be turned off in Settings → Calendar) sends course announcement posts (title, text, posting time) to the UM Spec proxy and Google Gemini. Optional AI features (proforma analysis, Read groups with AI) send course documents or course structure there after an in-product disclosure. No analytics, no advertising, no sale of data. Privacy policy URL: `https://chee613.github.io/UmSpec/privacy.html` (built from `PRIVACY.md`). Homepage URL: `https://chee613.github.io/UmSpec/`. These are the same pages Google's OAuth verification checks.
 
 ## Before you submit
 

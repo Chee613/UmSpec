@@ -1403,8 +1403,8 @@ test('course file lists are saved per Spectrum account, only from Spectrum pages
 test('AI announcement reading puts a reschedule at the original time and a week of online classes on Calendar', async t => {
   // The two posts are the WIA2007 ones from December 2026, moved ten years ahead so they stay in the future.
   const answers = {
-    30: [{ kind: 'test', title: 'WIA2007 Online Test (rescheduled)', date: '2036-12-16', startTime: '14:00', endTime: '15:30',
-      dateBasis: 'written', timeBasis: 'context', contextIndex: 0, note: 'Moved because of the power cut.',
+    30: [{ kind: 'test', title: 'WIA2007 Online Test (rescheduled)', date: '2036-12-16', startTime: null, endTime: null,
+      dateBasis: 'written', timeBasis: 'original', refersTo: 'WIA2007 Online Test', note: 'Moved because of the power cut.',
       evidence: 'the WIA2007 Test has been rescheduled to next Tuesday, 16 December 2036, at the originally scheduled time.' }],
     31: [{ kind: 'class', title: 'WIA2007 Week 10 tutorials online', date: '2036-12-15', endDate: '2036-12-19', dateBasis: 'week',
       timeBasis: 'none', evidence: 'the tutorial classes in Week 10 will be held in synchronous online mode' }]
@@ -1433,7 +1433,7 @@ test('AI announcement reading puts a reschedule at the original time and a week 
   const queued = await send({ type: 'QUEUE_ANNOUNCEMENTS', posts, complete: true });
   assert.equal(queued.ok, true, JSON.stringify(queued));
   assert.equal(env.aiCalls.length, 1, 'one request reads both posts of the course');
-  assert.equal(env.aiCalls[0].context[0].title, 'WIA2007 Online Test', 'the known test time is sent so "the original time" can be found');
+  assert.deepEqual(Object.keys(env.aiCalls[0]).sort(), ['courseId', 'posts'], 'only the posts are sent, so every student shares one answer');
   assert.deepEqual(written.map(event => [event.title, event.precision, event.start, event.end]), [
     ['WIA2007 Online Test (rescheduled)', 'instant', '2036-12-16T14:00:00+08:00', '2036-12-16T15:30:00+08:00'],
     ['WIA2007 Week 10 tutorials online', 'date', '2036-12-15', '2036-12-20']

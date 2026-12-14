@@ -209,15 +209,16 @@ async function handleCourseLayout(request, env) {
 
 // ---------- Announcement reading (POST /api/v1/announcements/read) ----------
 // Lecturers write dates every way ("next Tuesday, 15 December 2026, at the originally scheduled time", "tutorials in
-// Week 10 will be online"). The extension sends a course's announcement posts, the course's known dates (so "the
-// original time" can be found) and the titles of nearby posts (so "Week 10" can be placed). Every answer must quote
-// the post; the extension checks each quote and date itself before anything reaches a calendar.
-const ANNOUNCEMENT_LIMITS = { posts: 20, title: 300, text: 6000, context: 40, recent: 12, items: 5 };
+// Week 10 will be online"). Only the post itself is sent, so the answer is the same for every student of the course and
+// one cached answer serves them all. Where a post points to "the original time", the answer names what it refers to
+// and each student's extension looks that time up in its own known dates. Every answer must quote the post; the
+// extension checks each quote and date itself before anything reaches a calendar.
+const ANNOUNCEMENT_LIMITS = { posts: 20, title: 300, text: 6000, items: 5 };
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
 const STAMP = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2})?(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2}))?$/;
 const CLOCK = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 const ANNOUNCEMENT_KINDS = ['test', 'class', 'deadline', 'notice', 'cancelled'];
-const ANNOUNCEMENT_BASES = ['written', 'relative', 'week', 'context'];
+const ANNOUNCEMENT_BASES = ['written', 'relative', 'week'];
 
 function cleanAnnouncementRequest(body) {
   const courseId = String(body?.courseId ?? '');
@@ -233,18 +234,10 @@ function cleanAnnouncementRequest(body) {
       publishedAt: STAMP.test(String(raw.publishedAt || '')) ? String(raw.publishedAt) : '' });
   }
   if (!posts.length) throw new Error('No valid posts.');
-  const context = (Array.isArray(body?.context) ? body.context : []).slice(0, ANNOUNCEMENT_LIMITS.context)
-    .filter(item => STAMP.test(String(item?.start || '')) && (!item.end || STAMP.test(String(item.end))))
-    .map(item => ({ title: clipText(item.title, 160), start: String(item.start), end: item.end ? String(item.end) : '' }));
-  const recent = (Array.isArray(body?.recent) ? body.recent : []).slice(0, ANNOUNCEMENT_LIMITS.recent)
-    .map(item => ({ title: clipText(item?.title, 160), publishedAt: STAMP.test(String(item?.publishedAt || '')) ? String(item.publishedAt) : '' }))
-    .filter(item => item.title);
-  return { courseId, courseCode: clipText(body.courseCode, 20).toUpperCase(), posts, context, recent };
+  return { courseId, courseCode: clipText(body.courseCode, 20).toUpperCase(), posts };
 }
 
 function announcementPrompt(post, request) {
-  const context = request.context.map((item, index) => index + ' | ' + item.title + ' | ' + item.start + (item.end ? ' to ' + item.end : '')).join('\n') || '(none)';
-  const recent = request.recent.map(item => item.publishedAt + ' | ' + item.title).join('\n') || '(none)';
   return `You read one announcement from a Universiti Malaya SPeCTRUM (Moodle) course ${request.courseCode || ''}.
 Find every date a student should have in their calendar: tests and exams, classes and tutorials (including changes of
 mode, venue or time), submission deadlines, cancellations and reschedules. Times are Malaysia time (UTC+8).
@@ -254,30 +247,25 @@ Posted at: ${post.publishedAt || 'unknown'}
 Title: ${post.title}
 Text: ${post.text}
 
-Known dates in this course (index | title | start to end), for "the original time" or "the same venue":
-${context}
-
-Other recent announcements in this course (posted at | title), for placing "Week N":
-${recent}
-
 Return STRICTLY this JSON:
 {"items":[{"kind":"test|class|deadline|notice|cancelled","title":"short calendar title with the course code",
 "date":"YYYY-MM-DD","endDate":"YYYY-MM-DD or null (last day, for something that runs several days such as a whole week)",
 "startTime":"HH:MM or null","endTime":"HH:MM or null",
-"dateBasis":"written|relative|week|context","timeBasis":"written|context|none","contextIndex":null,
+"dateBasis":"written|relative|week","timeBasis":"written|original|none",
+"refersTo":"for timeBasis original: the name of the event whose original time is meant, e.g. Online Test; else null",
 "evidence":"an exact, unedited quote of the sentence in the post that gives this date","note":"one short line for the student"}]}
 Rules:
 - dateBasis "written": the date itself is written in the quote. "relative": the quote says today, tomorrow, Friday...
-  "week": the quote names a teaching week ("Week 10"); work its Monday to Friday out from the posting date and the
-  recent announcements. "context": the date comes from a known date (give its contextIndex).
-- timeBasis "written": the times are written in the quote. "context": the post says the original or same time, so
-  copy the times of the known date it means and give its contextIndex. "none": no time is known. Never invent times.
+  "week": the quote names a teaching week ("Week 10"); give that week's Monday to Friday, worked out from the posting
+  date (a post about "Week N" usually concerns the coming week).
+- timeBasis "written": the times are written in the quote. "original": the post keeps the original or same time without
+  writing it; leave startTime and endTime null and fill refersTo. "none": no time is known. Never invent times.
 - A reschedule is one item on the NEW date. A change of class mode for a week is one "class" item spanning that week.
 - Leave out dates that are only mentioned in passing, office hours, and anything already in the past when posted.
 - If the post has nothing for a calendar, return {"items":[]}.`;
 }
 
-function cleanAnnouncementItems(parsed, request) {
+function cleanAnnouncementItems(parsed) {
   if (Array.isArray(parsed)) parsed = parsed.find(item => item && typeof item === 'object' && Array.isArray(item.items)) || { items: parsed };
   const list = Array.isArray(parsed?.items) ? parsed.items : [];
   const items = [];
@@ -285,19 +273,19 @@ function cleanAnnouncementItems(parsed, request) {
     const date = String(raw?.date || ''), endDate = raw?.endDate ? String(raw.endDate) : null;
     const evidence = clipText(raw?.evidence, 400);
     if (!ISO_DAY.test(date) || (endDate && !ISO_DAY.test(endDate)) || evidence.length < 6) continue;
-    const index = Number.isInteger(raw?.contextIndex) && raw.contextIndex >= 0 && raw.contextIndex < request.context.length ? raw.contextIndex : null;
+    const timeBasis = ['written', 'original', 'none'].includes(raw?.timeBasis) ? raw.timeBasis : 'none';
     items.push({ kind: ANNOUNCEMENT_KINDS.includes(raw?.kind) ? raw.kind : 'notice', title: clipText(raw?.title, 200),
       date, endDate, startTime: CLOCK.test(String(raw?.startTime || '')) ? raw.startTime : null,
       endTime: CLOCK.test(String(raw?.endTime || '')) ? raw.endTime : null,
-      dateBasis: ANNOUNCEMENT_BASES.includes(raw?.dateBasis) ? raw.dateBasis : 'written',
-      timeBasis: ['written', 'context', 'none'].includes(raw?.timeBasis) ? raw.timeBasis : 'none',
-      contextIndex: index, evidence, note: clipText(raw?.note, 200) });
+      dateBasis: ANNOUNCEMENT_BASES.includes(raw?.dateBasis) ? raw.dateBasis : 'written', timeBasis,
+      refersTo: timeBasis === 'original' ? clipText(raw?.refersTo, 120) || null : null, evidence, note: clipText(raw?.note, 200) });
   }
   return items;
 }
 
 async function readAnnouncement(post, request, env, keys) {
-  const cacheKey = 'announcement:v1:' + request.courseId + ':' + await computeHash(JSON.stringify([request.courseCode, post, request.context, request.recent]));
+  // The post alone is the key: every student of the course gets this one answer, and an edited post is read again.
+  const cacheKey = 'announcement:v2:' + request.courseId + ':' + await computeHash(JSON.stringify([request.courseCode, post]));
   if (env.UMSPEC_CACHE) {
     try {
       const cached = await env.UMSPEC_CACHE.get(cacheKey, 'json');
@@ -308,8 +296,7 @@ async function readAnnouncement(post, request, env, keys) {
   let parsed = null;
   try { parsed = JSON.parse(ai.text.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim()); } catch {}
   if (!parsed) throw new Error('The AI answer was not valid JSON.');
-  const result = { items: cleanAnnouncementItems(parsed, request), modelUsed: ai.modelUsed };
-  // A post's text is part of the key, so an edited post is read again; an unchanged one never costs a second call.
+  const result = { items: cleanAnnouncementItems(parsed), modelUsed: ai.modelUsed };
   if (env.UMSPEC_CACHE) await env.UMSPEC_CACHE.put(cacheKey, JSON.stringify(result), { expirationTtl: 60 * 60 * 24 * 60 }).catch(() => {});
   return { ...result, cached: false };
 }

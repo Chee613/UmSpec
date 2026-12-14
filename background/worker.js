@@ -244,7 +244,9 @@ if (typeof importScripts === 'function') {
   const postKey = item => [item.courseId, item.forumId, item.postId].join(':');
   // Every new or edited announcement is also read by the AI service, which catches what the rules cannot ("next Tuesday
   // at the originally scheduled time", "Week 10 tutorials are online"). Its answers are checked against the post and the
-  // course's known dates first. A failed call leaves the rules' suggestions in Review, and the post is read next pass.
+  // course's known dates first. Only the posts are sent, so every student of a course shares one cached answer; the
+  // known dates stay on this device and fill in "the original time". A failed call leaves the rules' suggestions in
+  // Review, and the post is read on the next pass.
   async function aiReadings(binding, posts, now, fresh = []) {
     const readings = new Map();
     if (binding.settings.announcementAI === false || !posts.length) return readings;
@@ -260,15 +262,14 @@ if (typeof importScripts === 'function') {
         const start = Date.parse(record?.start || '');
         if (String(record?.courseId) === courseId && Number.isFinite(start) && start > from && start < to) known.set(record.sourceKey, record);
       }
-      const context = [...known.values()].sort((a, b) => Date.parse(a.start) - Date.parse(b.start)).slice(0, 40)
+      const context = [...known.values()].sort((a, b) => Date.parse(a.start) - Date.parse(b.start))
         .map(record => ({ title: String(record.title || '').slice(0, 160), start: record.start, end: record.end || '' }));
-      const recent = posts.filter(post => post.courseId === courseId).slice(0, 12).map(post => ({ title: post.title.slice(0, 160), publishedAt: post.publishedAt || '' }));
       const course = wanted.filter(post => post.courseId === courseId);
       for (let index = 0; index < course.length; index += 20) {
         const chunk = course.slice(index, index + 20);
         let answer;
         try {
-          answer = await announcements().requestAiReading({ courseId, context, recent,
+          answer = await announcements().requestAiReading({ courseId,
             posts: chunk.map(post => ({ postId: post.postId, title: post.title, text: post.text, publishedAt: post.publishedAt })) });
         } catch { continue; }
         for (const post of chunk) {

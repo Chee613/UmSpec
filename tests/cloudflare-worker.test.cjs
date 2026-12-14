@@ -191,29 +191,28 @@ test('announcement reading sends the post with known dates, cleans the answer an
     calls++;
     prompt = JSON.parse(options.body).contents[0].parts[0].text;
     return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify({ items: [
-      { kind: 'test', title: 'WIA2007 Online Test (rescheduled)', date: '2026-12-15', startTime: '14:00', endTime: '15:30',
-        dateBasis: 'written', timeBasis: 'context', contextIndex: 0, evidence: 'rescheduled to next Tuesday, 15 December 2026' },
+      { kind: 'test', title: 'WIA2007 Online Test (rescheduled)', date: '2026-12-15', startTime: null, endTime: null,
+        dateBasis: 'written', timeBasis: 'original', refersTo: 'Online Test', evidence: 'rescheduled to next Tuesday, 15 December 2026' },
       { kind: 'party', date: '15/12/2026', evidence: 'bad date' },
-      { kind: 'class', date: '2026-12-14', endDate: '2026-12-18', startTime: '25:00', contextIndex: 7, evidence: 'Week 10 online' }
+      { kind: 'class', date: '2026-12-14', endDate: '2026-12-18', startTime: '25:00', dateBasis: 'context', refersTo: 'x', evidence: 'Week 10 online' }
     ] }) }] } }] });
   };
   const body = { courseId: 1234, courseCode: 'wia2007', posts: [{ postId: 55, title: 'URGENT: Reschedule WIA2007 Online Test',
-    text: 'the WIA2007 Test has been rescheduled to next Tuesday, 15 December 2026, at the originally scheduled time.', publishedAt: '2026-12-08T12:22:00+08:00' }],
-    context: [{ title: 'WIA2007 Online Test', start: '2026-12-08T14:00:00+08:00', end: '2026-12-08T15:30:00+08:00' }, { title: 'bad', start: 'soon' }],
-    recent: [{ title: 'Week 9: Classes in Physical Mode', publishedAt: '2026-12-05T09:00:00+08:00' }] };
+    text: 'the WIA2007 Test has been rescheduled to next Tuesday, 15 December 2026, at the originally scheduled time.', publishedAt: '2026-12-08T12:22:00+08:00' }] };
   const send = value => worker.fetch(new Request('https://umspec.internal/api/v1/announcements/read', { method: 'POST', body: JSON.stringify(value) }), env);
   const first = await (await send(body)).json();
   const items = first.posts['55'].items;
   assert.equal(items.length, 2, 'an item without an ISO date is dropped');
-  assert.equal(items[0].contextIndex, 0);
-  assert.deepEqual([items[1].startTime, items[1].contextIndex, items[1].dateBasis], [null, null, 'written'], 'bad times and indexes are cleared');
-  assert.match(prompt, /0 \| WIA2007 Online Test \| 2026-12-08T14:00:00\+08:00/);
-  assert.match(prompt, /Week 9: Classes in Physical Mode/);
-  assert.doesNotMatch(prompt, /\| bad \|/, 'a known date without a valid time is not sent');
+  assert.deepEqual([items[0].timeBasis, items[0].refersTo], ['original', 'Online Test']);
+  assert.deepEqual([items[1].startTime, items[1].refersTo, items[1].dateBasis], [null, null, 'written'], 'bad times and bases are cleared');
+  assert.match(prompt, /rescheduled to next Tuesday/);
   assert.equal(first.posts['55'].cached, false);
-  const second = await (await send(body)).json();
+  // Another student whose extension also sends other fields (an older version, say) still gets the same cached answer.
+  const second = await (await send({ ...body, context: [{ title: 'WIA2007 Online Test', start: '2026-12-08T14:00:00+08:00' }],
+    recent: [{ title: 'Week 9', publishedAt: '2026-12-05T09:00:00+08:00' }] })).json();
   assert.equal(second.posts['55'].cached, true);
   assert.equal(calls, 1, 'an unchanged post is read once for every student');
+  assert.doesNotMatch(prompt, /Week 9/, 'nothing but the post reaches the AI');
   await send({ ...body, posts: [{ ...body.posts[0], text: body.posts[0].text + ' Edited.' }] });
   assert.equal(calls, 2, 'an edited post is read again');
   assert.equal((await send({ courseId: 'x', posts: [] })).status, 400);
