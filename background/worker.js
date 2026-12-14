@@ -213,20 +213,33 @@ if (typeof importScripts === 'function') {
     }
     state.recentChanges = state.recentChanges.filter(c => now - c.at < 30 * 86400000).slice(0, 100);
   }
-  // Clear test and exam dates (one written date, a start and an end time) go straight to Calendar after a scan; the
-  // post was read moments ago, so its revision is current. Anything unclear, or a Calendar refusal, stays in Review.
-  async function autoAddExams(state, binding, tabId) {
+  // Every announcement date with a known day goes straight to Calendar after a scan; the post was read moments ago, so
+  // its revision is current, and an edited post updates its own entry. Posts without one definite day ("next Friday",
+  // two possible dates), likely cancellations, AI dates that could not be matched to the post's words, and Calendar
+  // refusals stay in Review.
+  async function autoAddDates(state, binding, tabId) {
     if (!binding.settings.calendarEnabled || !binding.calendarId) return;
-    const clear = Object.values(binding.candidates).filter(c => ['pending', 'stale'].includes(c.state) && (announcements().isClearExam(c) || c.aiAuto === true));
-    if (!clear.length) return;
+    const dated = Object.values(binding.candidates).filter(c => ['pending', 'stale'].includes(c.state) && c.suggestedStart &&
+      !c.cancellationSuggested && c.aiAuto !== false);
+    if (!dated.length) return;
     try { await authorise(state, tabId, binding, 'calendar'); } catch { return; }
     const accept = candidate => Object.assign(candidate, { state: 'accepted', acceptedRevision: candidate.sourceRevision, evidence: '', autoAdded: true });
-    for (const candidate of clear) {
-      const review = announcements().validateReview(candidate, { reviewedRevision: candidate.sourceRevision });
+    for (const candidate of dated) {
+      const reviewed = { reviewedRevision: candidate.sourceRevision };
+      let review = announcements().validateReview(candidate, reviewed);
+      // A class or test without a start and an end time becomes an all-day entry naming any start time, instead of
+      // waiting for times nobody published.
+      if (!review.valid && candidate.kind === 'meeting') {
+        const [hour, minute] = String(candidate.suggestedStart).slice(11, 16).split(':').map(Number);
+        const time = candidate.precision === 'instant' && Number.isInteger(hour) ? ' (' + (hour % 12 || 12) + ':' + String(minute).padStart(2, '0') + (hour < 12 ? ' AM' : ' PM') + ')' : '';
+        review = announcements().validateReview(candidate, { ...reviewed, kind: 'other', precision: 'date', start: String(candidate.suggestedStart).slice(0, 10), end: null,
+          title: (String(candidate.title) + time).slice(0, 500) });
+      }
       if (!review.valid) continue;
       const event = { ...review.event, reminderMinutes: binding.settings.reminderMinutes };
-      // A reschedule and a later room change for the same sitting make one entry, not two.
-      const same = Object.values(binding.events || {}).find(other => other.sourceType === 'announcement' && other.sourceKey !== event.sourceKey &&
+      // A reschedule and a later room change for the same sitting make one entry, not two, and an announcement that
+      // repeats an official Spectrum date at the same time does not add a second one.
+      const same = Object.values(binding.events || {}).find(other => other.sourceKey !== event.sourceKey &&
         other.courseId === event.courseId && Date.parse(other.start) === Date.parse(event.start) && Date.parse(other.end) === Date.parse(event.end));
       if (same) { accept(candidate); continue; }
       try {
@@ -630,8 +643,8 @@ if (typeof importScripts === 'function') {
           job.done = true;
           job.status = 'complete';
           if (job.complete && !job.results.some(r => ['review', 'restore'].includes(r.action))) binding.syncTimes.calendar.lastSuccessfulSyncAt = Date.now();
-          // A first sync creates the calendar after announcements were read, so clear test dates waiting in Review go in now.
-          await autoAddExams(state, binding, tabId);
+          // A first sync creates the calendar after announcements were read, so dates waiting for it go in now.
+          await autoAddDates(state, binding, tabId);
         }
       } catch (e) { job.status = 'paused'; job.error = { code: e.code || 'CALENDAR_FAILED', message: String(e.message).slice(0, 180) }; }
       finally { await save(state); }
@@ -657,8 +670,8 @@ if (typeof importScripts === 'function') {
       if (records.size > 5000) throw error('CAPACITY', 'Too many dates in one scan.');
       await liveContext(state, tabId, binding);
       await queueAnnouncementPosts(state, binding, message.posts, courseIds, [...records.values()]);
-      // The Dates tab's scan reads the same posts as a sync, so a clear test date goes to Calendar from here too.
-      await autoAddExams(state, binding, tabId);
+      // The Dates tab's scan reads the same posts as a sync, so its dates go to Calendar from here too.
+      await autoAddDates(state, binding, tabId);
       binding.dateScan = { courseIds, records: structuredClone([...records.values()]), completedAt: Date.now(),
         complete: message.complete, announcementCursor: structuredClone(cursor),
         failures: failures.map(item => ({ message: item.message, ...(item.courseId != null ? { courseId: String(item.courseId) } : {}) })) };
@@ -671,7 +684,7 @@ if (typeof importScripts === 'function') {
       if (!binding.settings.announcementScanning) throw error('DISABLED', 'Enable announcement scanning first.');
       await liveContext(state, tabId, binding);
       await queueAnnouncementPosts(state, binding, message.posts, binding.settings.courseIds);
-      await autoAddExams(state, binding, tabId);
+      await autoAddDates(state, binding, tabId);
       binding.syncTimes.announcements = { ...binding.syncTimes.announcements, lastAttemptAt: Date.now() };
       if (message.complete === true) binding.syncTimes.announcements.lastSuccessfulSyncAt = Date.now();
       binding.announcementCursor = message.cursor || null;

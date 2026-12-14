@@ -145,6 +145,13 @@
   // Lecturers add their own announcement forums ("Announcement from Dr. X", "Makluman OCC-3"), so the word may appear
   // anywhere in the name; discussion forums without it are not read.
   const FORUM_THREADS_PER_PASS = 20;
+  // A post in a shared forum that names only other class groups ("Tutorial OCC 4 moved to Friday") is not the student's,
+  // so its dates go neither to Calendar nor to Review. A post naming the student's OCC among others, or none, is kept,
+  // and nothing is skipped while the student's OCC is unknown.
+  function forOtherOcc(post, mine, planner = root.UmSpecPlannerCore) {
+    if (!mine || !planner) return false;
+    return !planner.occMatches(String(post?.title || '') + '\n' + String(post?.text || ''), mine);
+  }
   function announcementForum(name, value) {
     if (!/\b(?:announcements?|pengumuman|makluman|hebahan|news|notices?|berita)\b/i.test(String(name || '').trim())) return null;
     try {
@@ -359,7 +366,10 @@
               const thread = await fetchPage(threads[index], signal);
               // One post in an unusual layout is skipped and named, so it neither stops the other posts nor becomes the
               // saved resume point that every later scan would fail on again.
-              try { posts.push(await announcements().normalisePost(postFromDocument(thread, threads[index], courseId, forumId))); }
+              try {
+                const post = await announcements().normalisePost(postFromDocument(thread, threads[index], courseId, forumId));
+                if (!forOtherOcc(post, occOf(courseId), planner)) posts.push(post);
+              }
               catch (error) {
                 if (error?.code !== 'ANNOUNCEMENTS_UNAVAILABLE') throw error;
                 unreadable.push('"' + String(thread.querySelector('h1,h2,h3')?.textContent || 'Announcement').replace(/\s+/g, ' ').trim().slice(0, 60) + '" (' + courseLabel + ')');
@@ -495,7 +505,7 @@
         signal.throwIfAborted();
         if (status.bindingHash !== bindingHash) throw fail('ACCOUNT_CHANGED', 'Spectrum account changed. Dates were not sent to Calendar.');
         if (!linked('calendar') || !status.settings.calendarEnabled) return status;
-        update('Syncing official dates…', 'Clear test dates go to Calendar; the rest wait in Review.', 98);
+        update('Syncing dates…', 'Dated announcements go to Calendar; undated ones wait in Review.', 98);
         dateCalendarActive = true;
         await runCalendar(false, signal, true);
         signal.throwIfAborted();
@@ -691,7 +701,7 @@
       }
     };
     // Calendar does not wait for Drive: a first Drive sync can take many minutes, and dates matter sooner. The worker
-    // takes their steps in turn. Announcements follow Calendar, since clear test dates from them are added to it.
+    // takes their steps in turn. Announcements follow Calendar, since their dates are added to it.
     calendarTurn = (async () => {
       await runFeature('calendar', () => runCalendar(automatic, signal));
       await runFeature('announcements', () => runAnnouncements(signal));
@@ -1059,10 +1069,10 @@
       <section id="umspec-settings-calendar" data-settings-view="calendar" role="tabpanel" hidden>
         <h3 class="umspec-provider-heading"><img src="${runtimeIcon('icons/google-calendar.svg')}" alt="" width="28" height="28">Calendar preferences</h3>
         <label class="umspec-setting-row"><span><strong>Sync official dates</strong><small>Use your dedicated UM Spec calendar.</small></span><span class="umspec-switch"><input type="checkbox" name="calendarEnabled"><span class="umspec-slider" aria-hidden="true"></span></span></label>
-        <label class="umspec-setting-row"><span><strong>Check announcement dates</strong><small>Dates the post states clearly are added; check the rest in Dates.</small></span><span class="umspec-switch"><input type="checkbox" name="announcementScanning"><span class="umspec-slider" aria-hidden="true"></span></span></label>
+        <label class="umspec-setting-row"><span><strong>Check announcement dates</strong><small>Every dated announcement is added; undated ones wait in Dates.</small></span><span class="umspec-switch"><input type="checkbox" name="announcementScanning"><span class="umspec-slider" aria-hidden="true"></span></span></label>
         <label class="umspec-setting-row"><span><strong>AI announcement reading</strong><small>Sends new announcement posts to UM Spec's AI service to catch reschedules and class changes.</small></span><span class="umspec-switch"><input type="checkbox" name="announcementAI"><span class="umspec-slider" aria-hidden="true"></span></span></label>
         <div class="umspec-sync-fields"><label>Remind me<select name="reminders"><option value="1440,60">1 day and 1 hour before</option><option value="1440">1 day before</option><option value="60">1 hour before</option><option value="">No reminders</option></select></label></div>
-        <p class="umspec-helper">Use Dates → Analyse dates to check selected courses. Dates an announcement states clearly are added to Calendar; anything unclear waits in Review.</p>
+        <p class="umspec-helper">Use Dates → Analyse dates to check selected courses. Every announcement date with a known day is added to Calendar; posts without one definite day wait in Review.</p>
       </section>
       <section id="umspec-settings-about" data-settings-view="about" role="tabpanel" hidden><h3>Account & extras</h3><p data-sync-account></p>
         <div class="umspec-cleanup" data-cleanup><h4>Drive clean-up</h4><p class="umspec-helper" data-cleanup-text>Find extra copies of files UM Spec uploaded more than once. Files you added yourself are never touched.</p><ul data-cleanup-list hidden></ul><div class="umspec-sync-actions"><button type="button" data-cleanup-find>Find duplicates</button><button type="button" data-cleanup-apply hidden>Move to Drive trash</button></div></div></section>
@@ -1146,7 +1156,7 @@
     refreshPanel();
   }
   const api = { safeSpectrumUrl, calendarMonths, shouldRunFeature, adaptCalendarResponse, makeReviewFields,
-    askOcc, announcementForum, safeForumPage, discoverOfficialEvents, discoverAnnouncements, refreshPost, exportOrSync, syncNow, refreshPanel,
+    askOcc, announcementForum, forOtherOcc, safeForumPage, discoverOfficialEvents, discoverAnnouncements, refreshPost, exportOrSync, syncNow, refreshPanel,
     analyseDates, stopDateAnalysis, dateRecords, onTabChange,
     lastMessage: () => notice, lastStatus: () => status, needsSetup, prepareSetup,
     savedCourseIds: () => contextReady && status?.settings?.courseIds?.length ? [...status.settings.courseIds] : null };

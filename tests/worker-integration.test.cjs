@@ -318,7 +318,7 @@ test('switching Google accounts does not migrate managed IDs or previous account
 test('review rejects refreshed content with a different authoritative forum identity', async t => {
   const env = environment(t);
   await connectCalendar();
-  const post = { courseId: '123', forumId: '5', postId: '9', title: 'Deadline', text: 'Submit on 2036-11-15.',
+  const post = { courseId: '123', forumId: '5', postId: '9', title: 'Deadline', text: 'Submit next Friday.',
     sourceUrl: 'https://spectrum.um.edu.my/mod/forum/discuss.php?d=8#p9', publishedAt: '2026-10-24T12:00:00+08:00', links: [] };
   const queued = await send({ type: 'QUEUE_ANNOUNCEMENTS', posts: [post], complete: true });
   assert.equal(queued.ok, true);
@@ -395,7 +395,7 @@ test('pending calendar writer result leaves an announcement unaccepted for retry
   const jobId = await beginCalendar();
   await send({ type: 'CALENDAR_STEP', jobId });
   await send({ type: 'CALENDAR_STEP', jobId });
-  const post = { courseId: '123', forumId: '5', postId: '9', title: 'Deadline', text: 'Submit on 2036-11-15.',
+  const post = { courseId: '123', forumId: '5', postId: '9', title: 'Deadline', text: 'Submit next Friday.',
     sourceUrl: 'https://spectrum.um.edu.my/mod/forum/discuss.php?d=8#p9', publishedAt: '2026-10-24T12:00:00+08:00', links: [] };
   const queued = await send({ type: 'QUEUE_ANNOUNCEMENTS', posts: [post], complete: true });
   const candidate = queued.data.candidates[0];
@@ -433,7 +433,8 @@ test('duplicate reminders are rejected without changing the saved settings', asy
 const announcementPost = () => ({ courseId: '123', forumId: '5', postId: '9', title: 'Deadline', text: 'Submit on 2036-11-15.',
   sourceUrl: 'https://spectrum.um.edu.my/mod/forum/discuss.php?d=8#p9', publishedAt: '2026-10-24T12:00:00+08:00', links: [] });
 async function queuedReview() {
-  const post = announcementPost();
+  // "Next Friday" has no definite day, so it stays in Review for the student to date.
+  const post = { ...announcementPost(), text: 'Submit next Friday.' };
   const result = await send({ type: 'QUEUE_ANNOUNCEMENTS', posts: [post], complete: true });
   assert.equal(result.ok, true);
   const candidate = result.data.candidates[0];
@@ -1332,8 +1333,7 @@ test('one-click setup connects Drive and Calendar together, and only from the ex
   assert.deepEqual([...env.state().bindings[connected.data.bindingHash].features].sort(), ["calendar", "drive"]);
 });
 
-test('clear test dates are added to Calendar after a scan, once per sitting; unclear ones stay in Review', async t => {
-  const env = environment(t);
+async function recordCalendarWrites(t) {
   await connectCalendar();
   const jobId = await beginCalendar();
   await send({ type: 'CALENDAR_STEP', jobId });
@@ -1342,25 +1342,50 @@ test('clear test dates are added to Calendar after a scan, once per sitting; unc
   const previous = globalThis.UmSpecCalendar, written = [];
   t.after(() => { globalThis.UmSpecCalendar = previous; });
   globalThis.UmSpecCalendar = { ...previous, syncEvent: async (binding, event, persist) => { written.push(event); return previous.syncEvent(binding, event, persist); } };
-  const base = announcementPost();
+  return written;
+}
+const forumPost = (postId, title, text) => ({ ...announcementPost(), postId, sourceUrl: `https://spectrum.um.edu.my/mod/forum/discuss.php?d=${postId}#p${postId}`, title, text });
+
+test('every dated announcement is added to Calendar after a scan, once per sitting; undated and cancelled ones stay in Review', async t => {
+  const env = environment(t);
+  const written = await recordCalendarWrites(t);
   const posts = [
-    { ...base, postId: '20', sourceUrl: 'https://spectrum.um.edu.my/mod/forum/discuss.php?d=20#p20', title: 'Online Test Rescheduled',
-      text: 'The online test is on 15 November 2036 from 4:00 PM to 6:00 PM at Exam Hall 2.' },
-    { ...base, postId: '21', sourceUrl: 'https://spectrum.um.edu.my/mod/forum/discuss.php?d=21#p21', title: 'Online Test Relocated',
-      text: 'The test moves to DK1 on 15 November 2036, from 4:00 PM to 6:00 PM.' },
-    { ...base, postId: '22', sourceUrl: 'https://spectrum.um.edu.my/mod/forum/discuss.php?d=22#p22', title: 'Quiz 3', text: 'Quiz 3 will be held on 20 November 2036.' }
+    forumPost('20', 'Online Test Rescheduled', 'The online test is on 15 November 2036 from 4:00 PM to 6:00 PM at Exam Hall 2.'),
+    forumPost('21', 'Online Test Relocated', 'The test moves to DK1 on 15 November 2036, from 4:00 PM to 6:00 PM.'),
+    forumPost('22', 'Quiz 3', 'Quiz 3 will be held on 20 November 2036.'),
+    forumPost('23', 'Guest talk', 'The guest lecture is on 21 November 2036 at 10:00 AM.'),
+    forumPost('24', 'Report', 'Submit the lab report by 2036-11-18.'),
+    forumPost('25', 'Replacement class', 'The replacement class is next Friday.'),
+    forumPost('26', 'Lecture cancelled', 'The lecture on 19 November 2036 at 2:00 PM is cancelled.')
   ];
   const queued = await send({ type: 'QUEUE_ANNOUNCEMENTS', posts, complete: true });
   assert.equal(queued.ok, true, JSON.stringify(queued));
-  assert.equal(written.length, 1, 'two posts about one sitting make one Calendar entry');
-  assert.equal(written[0].title, 'Online Test Rescheduled');
-  assert.equal(written[0].start, '2036-11-15T16:00:00+08:00');
-  assert.deepEqual(queued.data.candidates.map(candidate => candidate.postId), ['22'], 'a test without a time waits for review');
+  assert.deepEqual(written.map(event => [event.title, event.start, event.end]), [
+    ['Online Test Rescheduled', '2036-11-15T16:00:00+08:00', '2036-11-15T18:00:00+08:00'],
+    // A day without a time, or a start without an end, makes an all-day entry rather than waiting.
+    ['Quiz 3', '2036-11-20', '2036-11-21'],
+    ['Guest talk (10:00 AM)', '2036-11-21', '2036-11-22'],
+    ['Report', '2036-11-18', '2036-11-19']
+  ], 'two posts about one sitting make one Calendar entry');
+  assert.deepEqual(queued.data.candidates.map(candidate => candidate.postId).sort(), ['25', '26']);
   const binding = env.state().bindings[queued.data.bindingHash];
-  assert.equal(Object.values(binding.candidates).filter(candidate => candidate.autoAdded).length, 2);
+  assert.equal(Object.values(binding.candidates).filter(candidate => candidate.autoAdded).length, 5);
 });
 
-test('the Dates tab scan adds clear test dates to Calendar too', async t => {
+test('an edited announcement moves its own Calendar entry instead of adding another', async t => {
+  environment(t);
+  const written = await recordCalendarWrites(t);
+  const first = forumPost('30', 'Midterm', 'The midterm is on 15 November 2036 from 4:00 PM to 6:00 PM.');
+  assert.equal((await send({ type: 'QUEUE_ANNOUNCEMENTS', posts: [first], complete: true })).ok, true);
+  const moved = { ...first, text: 'The midterm is on 17 November 2036 from 9:00 AM to 11:00 AM.' };
+  const queued = await send({ type: 'QUEUE_ANNOUNCEMENTS', posts: [moved], complete: true });
+  assert.equal(queued.ok, true, JSON.stringify(queued));
+  assert.deepEqual(written.map(event => event.start), ['2036-11-15T16:00:00+08:00', '2036-11-17T09:00:00+08:00']);
+  assert.equal(written[1].sourceKey, written[0].sourceKey);
+  assert.deepEqual(queued.data.candidates, []);
+});
+
+test('the Dates tab scan adds announcement dates to Calendar too', async t => {
   environment(t);
   const connected = await connectCalendar();
   const jobId = await beginCalendar();
@@ -1378,7 +1403,7 @@ test('the Dates tab scan adds clear test dates to Calendar too', async t => {
   assert.deepEqual(scanned.data.candidates, []);
 });
 
-test('clear test dates wait in Review while Calendar is off', async t => {
+test('announcement dates wait in Review while Calendar is off', async t => {
   environment(t);
   await connectCalendar();
   await send({ type: 'SAVE_SETTINGS', settings: { announcementScanning: true, calendarEnabled: false } });

@@ -62,7 +62,7 @@ If `Extension context invalidated` appears during a reload, close **all** Spectr
 2. **First time:** click the round UM Spec logo in the bottom-right corner. The UM Spec side panel opens at **Set up and sync**. One click there picks this semester's courses and a Drive folder (for example `2026-2027 Semester 1`), signs in to Google for Drive and Calendar on one screen, and runs the first sync. Change courses or the folder later from **Open courses** or Settings.
 3. **After that:** click the logo to sync again. It refreshes the planner (announcements, deadlines, materials) and runs your saved Drive and Calendar sync. Right-click the logo, or choose **Open courses** in the side panel's **Sync** tab, to change which courses are synced.
 4. **ZIP instead of Drive:** in the same course dialog, choose **Save to → ZIP file**, tick your courses and click **Download ZIP**. Your browser saves `SPeCTRUM_Smart_Export_<Date>.zip` with the course materials and a `SEMESTER_AUDIT_REPORT.md`.
-5. **Dates:** open **Dates** in the course dialog. Official Spectrum deadlines and clear test or exam dates from announcements go to your **UM Spec** Google Calendar; other announcement dates wait in **Review** for you to save or ignore.
+5. **Dates:** open **Dates** in the course dialog. Official Spectrum deadlines and every announcement date with a known day go to your **UM Spec** Google Calendar. Announcements without one definite day ("next Friday", two possible dates) or that may be cancellations wait in **Review** for you to date or ignore. Once your class group (OCC) is known, posts that name only other OCCs are skipped.
 6. **Keep it fresh:** UM Spec checks for new files and dates whenever you open SPeCTRUM in this browser, and Drive updates carry on in the background after you leave the page.
 
 ---
@@ -101,8 +101,8 @@ The parsers follow standard Moodle attendance, calendar and forum layouts and ar
 | --- | --- |
 | ZIP | Existing one-click offline snapshot; no Google account required |
 | Google Drive | Organised semester/course folders, changed-file updates, pause/resume and conflicts instead of overwriting student edits |
-| Google Calendar | Dedicated calendar for official dates, clear test dates and reviewed announcements, stable event IDs and configurable reminders |
-| Announcements | Local English/Malay date extraction, source evidence, meeting links and a review queue (soonest first); clear test and exam dates are added automatically |
+| Google Calendar | Dedicated calendar for official dates and announcement dates, stable event IDs and configurable reminders |
+| Announcements | Local English/Malay date extraction, source evidence and meeting links; dated announcements are added automatically and the rest wait in a review queue (soonest first) |
 | Daily use | Remembered courses, a seven-day upcoming panel and recent changes |
 
 The **Sync** tab has Home and Settings sections. The course dialog separates Courses, Dates and Settings, with paged lists that fit the window. Download videos, automatic Drive updates, official date sync, announcement checks and proforma AI analysis default on for new preferences; saved choices are preserved. Turn off **Settings → Files → Download videos** to save video links; hosted recordings and Drive files over 50 MiB remain linked. Google features require connection, and proforma AI requires its first-use disclosure.
@@ -115,7 +115,7 @@ ZIP exports show the interactive Chrome Dino Runner with jump controls, cancella
 2. Open Courses, select courses, then set the semester folder under Settings → Files.
 3. Choose ZIP, or connect Drive from the **Sync** tab and run a manual sync. **Set up and sync** in the Sync tab does steps 2, 3 and the Calendar connection in one click.
 4. After a successful Drive pass, automatic updates check on Spectrum visits unless you turn them off.
-5. Connect Calendar separately from Drive, then open Dates → Analyse dates. Official dates sync when enabled. A test or exam announced with one written date and a start and end time ("the test is on 8 December, 4:00 PM to 6:00 PM") is added to Calendar automatically, once per sitting even if several posts repeat it; every other announcement date waits in Dates → Review.
+5. Connect Calendar separately from Drive, then open Dates → Analyse dates. Official dates sync when enabled. Every announcement date with a known day is added to Calendar automatically, once per sitting even if several posts repeat it, and an edited post moves its own entry. A date without a start and an end time becomes an all-day entry. Announcements without one definite day, possible cancellations and AI readings that do not match the post wait in Dates → Review. Once your OCC is known, announcement forums and posts that name only other OCCs are skipped.
 
 Events appear in the separate **UM Spec** calendar under the connected Google account. If that calendar is hidden, UM Spec tells you how to turn it on. Each deadline shows Spectrum's submission status, and deadlines for another OCC are marked "not your OCC". Dates reports the saved count, pending reviews and sync errors; Settings → Calendar reports Calendar's own connection status.
 
