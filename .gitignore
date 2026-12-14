@@ -34,3 +34,7 @@ node_modules/
 .superpowers/
 docs/superpowers/
 _site/
+
+# MCP server build
+mcp/dist/
+*.mcpb

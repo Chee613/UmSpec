@@ -1,0 +1,29 @@
+{
+  "manifest_version": "0.3",
+  "name": "umspec",
+  "display_name": "UmSpec for SPeCTRUM",
+  "version": "0.0.0",
+  "description": "Ask about your SPeCTRUM deadlines, classes, announcements, course files and grades.",
+  "long_description": "UmSpec lets Claude read your own courses on SPeCTRUM, Universiti Malaya's learning site. It is read-only: it cannot submit work, post, or mark attendance. You sign in with your UM account on SPeCTRUM itself, and the access key stays on your computer. What you ask about is sent to Claude so it can answer. UmSpec is a student project and is not run by Universiti Malaya.",
+  "author": { "name": "Chee613", "url": "https://github.com/Chee613" },
+  "homepage": "https://github.com/Chee613/UmSpec",
+  "license": "MIT",
+  "icon": "icon.png",
+  "server": {
+    "type": "node",
+    "entry_point": "server/umspec-mcp.mjs",
+    "mcp_config": { "command": "node", "args": ["${__dirname}/server/umspec-mcp.mjs"], "env": {} }
+  },
+  "tools": [
+    { "name": "list_courses", "description": "List your courses" },
+    { "name": "list_deadlines", "description": "List assignment and quiz deadlines" },
+    { "name": "list_classes", "description": "List upcoming classes and your weekly timetable" },
+    { "name": "list_announcements", "description": "List recent announcements" },
+    { "name": "find_materials", "description": "Find slides, notes and other course files" },
+    { "name": "read_material", "description": "Read a course file" },
+    { "name": "list_grades", "description": "List your grades" },
+    { "name": "sign_in", "description": "Sign in to SPeCTRUM" },
+    { "name": "sign_out", "description": "Delete the saved key" }
+  ],
+  "compatibility": { "platforms": ["win32", "darwin", "linux"], "runtimes": { "node": ">=22" } }
+}
